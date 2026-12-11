@@ -340,6 +340,30 @@ select {
 	gap: 1.7143rem;
 	scrollbar-gutter: stable;
 }
+/* "new messages" pill: sticks to the bottom of the log while you read further up; takes no room */
+.chat-new {
+	position: sticky;
+	bottom: 0;
+	height: 0;
+	margin-top: -1.7143rem;
+	align-self: center;
+	overflow: visible;
+	z-index: 2;
+}
+.chat-new button {
+	transform: translateY(-100%);
+	border-radius: 999px;
+	padding: 0.2857rem 0.8571rem;
+	font-size: 0.8571rem;
+	background: var(--bg2);
+	color: var(--fg);
+	border: 1px solid var(--line);
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+	white-space: nowrap;
+}
+.chat-new button:hover {
+	border-color: var(--accent);
+}
 
 /* A turn: role label, then content. Colour comes from the role. */
 .turn {

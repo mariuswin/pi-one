@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, type ContentBlock, type HubMessage, type JobInfo, onServer, textOf } from "../api";
 import { fmtDuration, jobStatus, pulseOf, useJobs, useTick } from "../jobs";
 import { Composer } from "./Composer";
 import { JobDock, Notice, type NoticeLevel, ReplyCard, ToolChip, ToolRow, type ToolState, Turn } from "./ChatParts";
 import { Markdown } from "./Markdown";
 import { ModelPicker } from "./ModelPicker";
+import { NewBelow, useStickToBottom } from "../stick";
 
 /** One short line per tool call of the hub ("asked offrace", "Claude Code in pi-one"). */
 export function describeTool(name: string, args: Record<string, unknown> = {}): string {
@@ -90,8 +91,8 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 	const [running, setRunning] = useState<ReadonlySet<string>>(new Set());
 	const [error, setError] = useState<string>();
 	const [model, setModel] = useState<string>();
-	const end = useRef<HTMLDivElement>(null);
 	const jobs = useJobs();
+	const stick = useStickToBottom<HTMLDivElement>([messages, draft, notices]);
 
 	const reload = useCallback(() => {
 		api.hubMessages()
@@ -160,15 +161,10 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 		});
 	}, [reload]);
 
-	useEffect(() => {
-		const log = end.current?.parentElement;
-		if (log) log.scrollTop = log.scrollHeight;
-	}, [messages, draft, notices]);
-
 	const items = timeline(messages, notices);
 	return (
 		<div className="chat">
-			<div className="chat-log">
+			<div className="chat-log" ref={stick.ref}>
 				{messages.length === 0 && !draft && <div className="empty">Talk to the hub: it knows all your sessions, asks them, opens them and delegates work.</div>}
 				{items.map((it, i) => (
 					<ItemView key={i} it={it} running={running} jobs={jobs} onOpenNode={onOpenNode} />
@@ -178,7 +174,7 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 						{draft.text ? <Markdown text={draft.text} /> : <div className="muted thinking">thinking…</div>}
 					</Turn>
 				)}
-				<div ref={end} />
+				<NewBelow show={stick.unseen} onClick={stick.jump} />
 			</div>
 			{error && <div className="error-bar">{error}</div>}
 			<Composer
@@ -186,6 +182,7 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 				sendWhileBusy
 				placeholder={busy ? "Message the hub (it answers after its current reply)" : "Message the hub"}
 				onSend={async (text) => {
+					stick.pin();
 					await api.prompt(text, busy ? "followUp" : undefined);
 				}}
 				onStop={() => void api.abort()}

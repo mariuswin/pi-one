@@ -1,10 +1,11 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type JobInfo, type NodeDetail, onServer, type TranscriptLine } from "../api";
 import { isActive, jobStatus, useJobs } from "../jobs";
 import { JobDock, LiveStrip, type Role, ToolChip, ToolRow, Turn } from "./ChatParts";
 import { Composer } from "./Composer";
 import { Markdown } from "./Markdown";
 import { ModelPicker } from "./ModelPicker";
+import { NewBelow, useStickToBottom } from "../stick";
 
 type Sub = "chat" | "claude" | "info";
 
@@ -74,14 +75,35 @@ export function NodeView({ slug, onOpenNode }: { slug: string; onOpenNode: (slug
 	);
 }
 
-function Transcript({ lines, live, empty, who, tail }: { lines: TranscriptLine[]; live?: Live; empty: string; who: { role: Role; label: string }; tail?: ReactNode }) {
-	const end = useRef<HTMLDivElement>(null);
-	useEffect(() => {
-		const log = end.current?.parentElement;
-		if (log) log.scrollTop = log.scrollHeight;
-	}, [lines, live, tail]);
+/**
+ * A conversation that sticks to the bottom while you are there (see stick.tsx). `resetKey`: another
+ * node or session starts at the bottom again.
+ */
+function Transcript({
+	lines,
+	live,
+	empty,
+	who,
+	tail,
+	resetKey,
+	sent,
+}: {
+	lines: TranscriptLine[];
+	live?: Live;
+	empty: string;
+	who: { role: Role; label: string };
+	tail?: ReactNode;
+	resetKey?: string;
+	/** Counts the user's own sends: each one pins the view to the bottom again. */
+	sent?: number;
+}) {
+	const stick = useStickToBottom<HTMLDivElement>([lines, live, tail], resetKey);
+	const { pin } = stick;
+	useLayoutEffect(() => {
+		if (sent) pin();
+	}, [sent, pin]);
 	return (
-		<div className="chat-log">
+		<div className="chat-log" ref={stick.ref}>
 			{!lines.length && !live && !tail && <div className="empty">{empty}</div>}
 			{lines.map((l, i) =>
 				l.role === "user" ? (
@@ -106,7 +128,7 @@ function Transcript({ lines, live, empty, who, tail }: { lines: TranscriptLine[]
 				</Turn>
 			)}
 			{tail}
-			<div ref={end} />
+			<NewBelow show={stick.unseen} onClick={stick.jump} />
 		</div>
 	);
 }
@@ -135,17 +157,19 @@ function useLive(slug: string, onDone: () => void) {
 function NodeChat({ node, reload }: { node: NodeDetail; reload: () => void }) {
 	const [live, setLive] = useLive(node.slug, reload);
 	const [pending, setPending] = useState<string>();
+	const [sent, setSent] = useState(0);
 	useEffect(() => {
 		if (!live) setPending(undefined);
 	}, [live]);
 	const lines = pending ? [...node.transcript, { role: "user" as const, text: pending }] : node.transcript;
 	return (
 		<div className="chat">
-			<Transcript lines={lines} live={live} who={{ role: "node", label: `◆ ${node.slug}` }} empty="No conversation yet. Write the first message." />
+			<Transcript lines={lines} live={live} resetKey={node.slug} sent={sent} who={{ role: "node", label: `◆ ${node.slug}` }} empty="No conversation yet. Write the first message." />
 			<Composer
 				busy={!!live && !live.error}
 				placeholder={`Message ${node.slug} (its own session)`}
 				onSend={async (t) => {
+					setSent((n) => n + 1);
 					setPending(t);
 					setLive({ text: "" });
 					await api.command(`/ask ${node.slug} ${t}`);
@@ -170,6 +194,7 @@ function ClaudePanel({ node, reload, onOpenNode }: { node: NodeDetail; reload: (
 	const [lines, setLines] = useState<TranscriptLine[]>([]);
 	/** A job sent with "New session": the view follows it into the session it creates. */
 	const [follow, setFollow] = useState<string>();
+	const [sent, setSent] = useState(0);
 	const all = useJobs();
 	const jobs = useMemo(() => all.filter((j) => j.node === node.slug), [all, node.slug]);
 	const path = sessions.find((s) => s.sessionId === selected)?.path;
@@ -216,6 +241,8 @@ function ClaudePanel({ node, reload, onOpenNode }: { node: NodeDetail; reload: (
 			<div className="chat">
 				<Transcript
 					lines={lines}
+					resetKey={`${node.slug} ${selected}`}
+					sent={sent}
 					who={{ role: "claude", label: "Claude Code" }}
 					empty={`Claude Code works headless in ${node.cwd ?? "the node folder"}, in the node's sandbox. Give it a brief.`}
 					tail={here.length ? here.map((j) => <JobTurns key={j.id} job={j} jobs={jobs} />) : undefined}
@@ -224,6 +251,7 @@ function ClaudePanel({ node, reload, onOpenNode }: { node: NodeDetail; reload: (
 					busy={false}
 					placeholder={selected === NEW ? "Brief for a new Claude Code session" : "Brief for Claude Code (queues behind a running job)"}
 					onSend={async (t) => {
+						setSent((n) => n + 1);
 						const before = new Set(all.map((j) => j.id));
 						await api.command(`/claude ${node.slug} ${selected === NEW ? "--new " : ""}${t}`);
 						if (selected === NEW) {
