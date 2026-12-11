@@ -1,11 +1,15 @@
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import type { ModelClass } from "../graph/types.ts";
 import { hubPaths } from "../paths.ts";
+
+/** pi's thinking levels ("effort"); pi clamps a level the model does not support to one it does. */
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
 export interface ModelClassEntry {
 	provider: string;
 	model: string;
-	thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+	thinking?: ThinkingLevel;
 }
 
 /** `private` is not a node setting: private nodes and their summaries always resolve to it. */
@@ -35,6 +39,25 @@ export function loadModelClasses(path = hubPaths.models()): { map: ModelClassMap
 	} catch (e) {
 		return { map: {}, error: `Cannot read ${path}: ${(e as Error).message}` };
 	}
+}
+
+/**
+ * Sets (or with null removes) the thinking level ("effort") of one class in models.json, keeping
+ * everything else in the file. Nodes on that class pick it up on their next turn.
+ */
+export function setClassThinking(cls: ResolvableClass, level: ThinkingLevel | null, path = hubPaths.models()): ModelClassMap {
+	if (level !== null && !THINKING_LEVELS.includes(level)) throw new Error(`Unknown effort "${level}" (one of ${THINKING_LEVELS.join(", ")}).`);
+	const { map, error } = loadModelClasses(path);
+	if (error) throw new Error(error);
+	if (!map[cls]) throw new Error(`models.json has no "${cls}" class; add its provider and model there first.`);
+	const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, Record<string, unknown>>;
+	if (level === null) delete raw[cls]!.thinking;
+	else raw[cls]!.thinking = level;
+	const tmp = `${path}.tmp`;
+	writeFileSync(tmp, `${JSON.stringify(raw, null, 2)}\n`);
+	chmodSync(tmp, statSync(path).mode & 0o777);
+	renameSync(tmp, path);
+	return loadModelClasses(path).map;
 }
 
 export interface ModelLookup<M> {

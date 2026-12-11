@@ -1662,6 +1662,35 @@ button.link:hover:not(:disabled) {
 	color: var(--muted);
 	padding-left: 0.2857rem;
 }
+/* model class and effort: quiet selects in the composer row, like the session picker */
+.model-pick {
+	display: flex;
+	align-items: center;
+	gap: 0.2857rem;
+	min-width: 0;
+}
+.model-pick select {
+	background: transparent;
+	border-color: transparent;
+	color: var(--muted);
+	font-size: 0.7857rem;
+	padding: 0.1429rem 0.2857rem;
+	max-width: 18rem;
+	text-overflow: ellipsis;
+}
+.model-pick select:hover,
+.model-pick select:focus {
+	color: var(--fg);
+	border-color: var(--line);
+}
+.model-pick-error {
+	font-size: 0.7857rem;
+	color: var(--err);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+}
 
 /* documents: no boxes around folders; actions in the bar are text */
 .docs-root {

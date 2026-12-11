@@ -1,21 +1,26 @@
 /**
- * Deliberate graph repairs: move a node, change its privacy, move its folder, hand past sessions
- * to another node, force a summary refresh. Used by bin/pi-one-admin.ts against the live graph.
+ * Deliberate graph repairs: move a node, change its privacy (and kind or model class), move its
+ * folder, hand past sessions to another node, force a summary refresh, rename a node's slug. Used by bin/pi-one-admin.ts against the live graph.
  *
  * Every repair is one short write transaction that changes rows and records a lifecycle_event
  * (auto = 0) with the data to undo it, so /changes lists it and /undo (or `pi-one-admin undo`)
- * reverts it. Session files are never touched. Nothing here reads or returns summary, brief or
- * session content: results and descriptions carry ids, slugs, paths and flags only.
+ * reverts it. Session files are never touched (rename moves the files named by slug: the hub
+ * workspace folder and the task view; see renameNode). Nothing here returns summary, brief or session
+ * content: results and descriptions carry ids, slugs, paths, flags and counts only. The one reader
+ * of session text, classifySessions, matches patterns locally and returns hit counts.
  */
-import { existsSync, statSync } from "node:fs";
+import { existsSync, renameSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import type { GraphStore } from "../graph/store.ts";
-import type { LifecycleEventRow, NodeRow, RepairAction } from "../graph/types.ts";
-import { privateByPath, real, within } from "../policy/access.ts";
+import { type GraphStore, SLUG_RE } from "../graph/store.ts";
+import { BUILTIN_KINDS, type LifecycleEventRow, type ModelClass, type NodeRow, type RepairAction } from "../graph/types.ts";
+import { readTranscript } from "../import/sessions.ts";
+import { privateByPath, real, within, workspaceOf } from "../policy/access.ts";
+import { loadKinds } from "../runtime/kinds.ts";
+import { viewFiles } from "../tasks/views.ts";
 
 export class RepairError extends Error {}
 
-export const REPAIR_ACTIONS: readonly RepairAction[] = ["reparent", "privacy", "move_cwd", "reassign", "stale"];
+export const REPAIR_ACTIONS: readonly RepairAction[] = ["reparent", "privacy", "move_cwd", "reassign", "stale", "rename"];
 export const isRepair = (a: string): a is RepairAction => (REPAIR_ACTIONS as readonly string[]).includes(a);
 
 /** Summary timestamps of a node before it was marked stale. */
@@ -32,6 +37,9 @@ interface ReparentUndo {
 interface PrivacyUndo {
 	from: number;
 	stale: StaleMark[];
+	/** Previous kind and model class, when the change set them (absent in older events). */
+	kind?: string;
+	modelClass?: ModelClass;
 }
 interface MoveCwdUndo {
 	from: string | null;
@@ -42,6 +50,16 @@ interface ReassignUndo {
 }
 interface StaleUndo {
 	stale: StaleMark[];
+}
+export interface RenameUndo {
+	from: string;
+	to: string;
+	/** Files and folders named by slug that moved along (workspace folder, task view, its snapshot). */
+	moves: { from: string; to: string }[];
+	/** Nodes whose folder was inside the moved workspace. */
+	cwds: { id: string; from: string; to: string }[];
+	/** Grants (of any node) on paths inside the moved workspace. */
+	grants: { id: string; from: string; to: string }[];
 }
 
 /**
@@ -100,24 +118,55 @@ export function reparent(graph: GraphStore, slug: string, parentSlug: string | n
 	});
 }
 
-/** Sets or clears a node's own private flag. Descendants inherit it. */
-export function setPrivacy(graph: GraphStore, slug: string, makePrivate: boolean, opts: { force?: boolean } = {}): LifecycleEventRow {
+export const MODEL_CLASSES: readonly ModelClass[] = ["strong", "medium", "cheap"];
+
+/** Kinds a node may have: the built-in ones and the templates in the package and ~/.pi/hub/kinds. */
+export function knownKinds(): string[] {
+	return [...new Set<string>([...BUILTIN_KINDS, ...loadKinds().keys()])].sort();
+}
+
+/**
+ * Sets or clears a node's own private flag (descendants inherit it) and/or its kind and model
+ * class, in one recorded change. makePrivate null keeps the flag. A private node runs on the
+ * `private` class whatever its model class says; the class counts again if it becomes public.
+ */
+export function setPrivacy(
+	graph: GraphStore,
+	slug: string,
+	makePrivate: boolean | null,
+	opts: { force?: boolean; kind?: string; modelClass?: ModelClass } = {},
+): LifecycleEventRow {
+	if (opts.kind !== undefined && !knownKinds().includes(opts.kind)) throw new RepairError(`Unknown kind "${opts.kind}" (known: ${knownKinds().join(", ")}).`);
+	if (opts.modelClass !== undefined && !MODEL_CLASSES.includes(opts.modelClass)) throw new RepairError(`Unknown model class "${opts.modelClass}" (one of ${MODEL_CLASSES.join(", ")}; private nodes use the private class anyway).`);
 	return graph.tx(() => {
 		const n = liveNode(graph, slug);
-		const privAncestor = graph.ancestors(n.id).find((a) => a.private === 1);
-		if (!makePrivate && privAncestor) throw new RepairError(`${n.slug} inherits privacy from ${privAncestor.slug}; change that node, or move ${n.slug} out with reparent.`);
-		if ((n.private === 1) === makePrivate) throw new RepairError(`${n.slug} is already ${makePrivate ? "private" : "not marked private"}.`);
-		if (!makePrivate) {
-			if (n.cwd && privateByPath(n.cwd) && !opts.force) {
-				throw new RepairError(`${n.slug} works in a private folder (${n.cwd}); making it public would let external models read it. Use --force if that is intended.`);
-			}
+		const flag = makePrivate !== null && (n.private === 1) !== makePrivate;
+		const kind = opts.kind !== undefined && opts.kind !== n.kind;
+		const cls = opts.modelClass !== undefined && opts.modelClass !== n.model_class;
+		if (makePrivate === false) {
+			const privAncestor = graph.ancestors(n.id).find((a) => a.private === 1);
+			if (privAncestor) throw new RepairError(`${n.slug} inherits privacy from ${privAncestor.slug}; change that node, or move ${n.slug} out with reparent.`);
+		}
+		if (!flag && !kind && !cls) {
+			if (makePrivate === null && opts.kind === undefined && opts.modelClass === undefined) throw new RepairError("Nothing to change.");
+			throw new RepairError(`${n.slug} is already ${[makePrivate !== null ? (makePrivate ? "private" : "not marked private") : "", opts.kind !== undefined ? `of kind ${n.kind}` : "", opts.modelClass !== undefined ? `on the ${n.model_class} class` : ""].filter(Boolean).join(", ")}.`);
+		}
+		if (flag && !makePrivate && n.cwd && privateByPath(n.cwd) && !opts.force) {
+			throw new RepairError(`${n.slug} works in a private folder (${n.cwd}); making it public would let external models read it. Use --force if that is intended.`);
 		}
 		const ids = subtree(graph, n);
 		const before = snapshotPrivacy(graph, ids);
-		graph.updateNode(n.id, { private: makePrivate });
+		graph.updateNode(n.id, { private: flag ? makePrivate! : undefined, kind: kind ? opts.kind : undefined, modelClass: cls ? opts.modelClass : undefined });
 		const flipped = privacyFlips(before, graph, ids);
 		const stale = markStale(graph, flipped);
-		return record(graph, "privacy", n, `${makePrivate ? "made private" : "made public"}; summaries of ${flipped.length} node(s) marked stale`, { from: n.private, stale } satisfies PrivacyUndo);
+		const what = [
+			flag ? (makePrivate ? "made private" : "made public") : "",
+			kind ? `kind ${n.kind} → ${opts.kind}` : "",
+			cls ? `model class ${n.model_class} → ${opts.modelClass}` : "",
+			flag ? `summaries of ${flipped.length} node(s) marked stale` : "",
+		].filter(Boolean);
+		const undo: PrivacyUndo = { from: n.private, stale, ...(kind ? { kind: n.kind } : {}), ...(cls ? { modelClass: n.model_class } : {}) };
+		return record(graph, "privacy", n, what.join("; "), undo);
 	});
 }
 
@@ -177,6 +226,131 @@ export function reassignSessions(graph: GraphStore, fromSlug: string, toSlug: st
 	});
 }
 
+export type SessionVerdict = "topic" | "mixed" | "other" | "none" | "unreadable";
+
+export interface SessionClass {
+	sessionId: string | null;
+	path: string;
+	tool: "pi" | "claude";
+	/** The node's live session (never moved). */
+	live: boolean;
+	verdict: SessionVerdict;
+	/** Messages that match a topic pattern / an other-topic pattern. Counts only, never text. */
+	topicHits: number;
+	otherHits: number;
+	messages: number;
+}
+
+/**
+ * Patterns are case-insensitive regular expressions that match whole words: "ETF" matches "etf"
+ * but neither "ETFs" (write "ETFs?") nor the inside of "getField".
+ */
+export function wordPattern(p: string): RegExp {
+	try {
+		return new RegExp(`(?<![\\p{L}\\p{N}_])(?:${p})(?![\\p{L}\\p{N}_])`, "iu");
+	} catch (e) {
+		throw new RepairError(`Bad pattern "${p}": ${(e as Error).message}`);
+	}
+}
+
+/**
+ * Sorts a node's sessions by topic, reading the user and assistant text of each session file
+ * locally (tool calls, tool output and file metadata such as the folder are left out). A session
+ * is "topic" when only topic patterns match, "mixed" when topic and other patterns both match,
+ * "other" when only other patterns match. Returns ids, paths and counts; never the matched text.
+ */
+export function classifySessions(graph: GraphStore, slug: string, match: string[], other: string[] = []): SessionClass[] {
+	if (!match.length) throw new RepairError("Give at least one topic pattern (--match).");
+	const topic = match.map(wordPattern);
+	const rest = other.map(wordPattern);
+	const n = liveNode(graph, slug);
+	return graph.sessionSources(n.id).map((s) => {
+		const live = s.adopted === 1 || s.path === n.session_file;
+		const base = { sessionId: s.session_id, path: s.path, tool: s.tool, live };
+		if (!existsSync(s.path)) return { ...base, verdict: "unreadable" as const, topicHits: 0, otherHits: 0, messages: 0 };
+		const lines = readTranscript(s.path, s.tool);
+		let topicHits = 0;
+		let otherHits = 0;
+		for (const l of lines) {
+			if (topic.some((r) => r.test(l.text))) topicHits++;
+			if (rest.some((r) => r.test(l.text))) otherHits++;
+		}
+		const verdict: SessionVerdict = topicHits && otherHits ? "mixed" : topicHits ? "topic" : otherHits ? "other" : "none";
+		return { ...base, verdict, topicHits, otherHits, messages: lines.length };
+	});
+}
+
+/** Renames files in order; on a failure the ones already moved go back and the error is rethrown. */
+function moveAll(moves: { from: string; to: string }[]): void {
+	const done: { from: string; to: string }[] = [];
+	try {
+		for (const m of moves) {
+			renameSync(m.from, m.to);
+			done.push(m);
+		}
+	} catch (e) {
+		for (const m of done.reverse()) renameSync(m.to, m.from);
+		throw new RepairError(`Could not move ${moves[done.length]?.from}: ${(e as Error).message}`);
+	}
+}
+
+const swap = (xs: { from: string; to: string }[]) => xs.map((x) => ({ ...x, from: x.to, to: x.from }));
+
+/** The checks of renameNode without changing anything: the node, the new slug's format and that it is free. */
+export function checkRename(graph: GraphStore, slug: string, newSlug: string): NodeRow {
+	const n = liveNode(graph, slug);
+	if (newSlug === n.slug) throw new RepairError(`${n.slug} already has that slug.`);
+	if (!SLUG_RE.test(newSlug)) throw new RepairError(`"${newSlug}" is not a valid slug: lowercase letters, digits and dashes, starting with a letter or digit.`);
+	const other = graph.getBySlug(newSlug);
+	if (other) throw new RepairError(`The slug "${newSlug}" is taken by ${other.status === "archived" ? "an archived node" : "another node"} (${other.id}).`);
+	for (const [from, to] of [[workspaceOf(n.slug), workspaceOf(newSlug)], [viewFiles(graph, n.slug).view, viewFiles(graph, newSlug).view], [viewFiles(graph, n.slug).snapshot, viewFiles(graph, newSlug).snapshot]] as const) {
+		if (existsSync(from) && existsSync(to)) throw new RepairError(`${to} exists already; move it away first.`);
+	}
+	return n;
+}
+
+/**
+ * Gives a node a new slug; its id, sessions, items and history stay (they are keyed by id or path).
+ * What is named by slug moves along in the same change: the hub workspace folder
+ * (~/.pi/hub/nodes/<slug>, with every node folder and grant inside it), the task view
+ * (<vault>/Tasks/<slug>.md or ~/.pi/hub/views/<slug>.md) and its snapshot. The tasks' owner label
+ * (node:<slug> in Beads) is not in this database; the caller renames it (TaskService.renameOwner).
+ */
+export function renameNode(graph: GraphStore, slug: string, newSlug: string): LifecycleEventRow {
+	return graph.tx(() => {
+		const n = checkRename(graph, slug, newSlug);
+		const oldWs = workspaceOf(n.slug);
+		const newWs = workspaceOf(newSlug);
+		const moves: { from: string; to: string }[] = [];
+		const cwds: RenameUndo["cwds"] = [];
+		const grants: RenameUndo["grants"] = [];
+		if (existsSync(oldWs)) {
+			moves.push({ from: oldWs, to: newWs });
+			const inWs = (p: string) => p === oldWs || within(p, oldWs);
+			const moved = (p: string) => join(newWs, relative(oldWs, p));
+			for (const o of graph.listNodes({})) {
+				if (o.cwd && inWs(resolve(o.cwd))) {
+					cwds.push({ id: o.id, from: o.cwd, to: moved(resolve(o.cwd)) });
+					graph.updateNode(o.id, { cwd: moved(resolve(o.cwd)) });
+				}
+				for (const g of graph.ownGrants(o.id)) {
+					if (!inWs(g.path)) continue;
+					graph.moveGrant(o.id, g.path, moved(g.path));
+					grants.push({ id: o.id, from: g.path, to: moved(g.path) });
+				}
+			}
+		}
+		const [a, b] = [viewFiles(graph, n.slug), viewFiles(graph, newSlug)];
+		if (existsSync(a.view)) moves.push({ from: a.view, to: b.view });
+		if (existsSync(a.snapshot)) moves.push({ from: a.snapshot, to: b.snapshot });
+		graph.setSlug(n.id, newSlug);
+		const parts = [`renamed ${n.slug} → ${newSlug}`, existsSync(oldWs) ? "workspace folder moved" : "", cwds.length ? `${cwds.length} node folder(s) updated` : "", existsSync(a.view) ? "task view moved" : ""];
+		const e = record(graph, "rename", graph.requireNode(n.id), parts.filter(Boolean).join("; "), { from: n.slug, to: newSlug, moves, cwds, grants } satisfies RenameUndo);
+		moveAll(moves); // last: if it fails, the transaction rolls back and nothing moved
+		return e;
+	});
+}
+
 /** Forces a summary refresh of one node on the next lifecycle pass. */
 export function staleSummaries(graph: GraphStore, slug: string): LifecycleEventRow {
 	return graph.tx(() => {
@@ -198,7 +372,7 @@ export function undoRepair(graph: GraphStore, e: LifecycleEventRow): void {
 		}
 		case "privacy": {
 			const u = JSON.parse(e.undo) as PrivacyUndo;
-			graph.updateNode(node.id, { private: u.from === 1 });
+			graph.updateNode(node.id, { private: u.from === 1, kind: u.kind, modelClass: u.modelClass });
 			unmarkStale(graph, u.stale);
 			break;
 		}
@@ -216,6 +390,19 @@ export function undoRepair(graph: GraphStore, e: LifecycleEventRow): void {
 		}
 		case "stale": {
 			unmarkStale(graph, (JSON.parse(e.undo) as StaleUndo).stale);
+			break;
+		}
+		case "rename": {
+			const u = JSON.parse(e.undo) as RenameUndo;
+			if (node.slug !== u.to) throw new RepairError(`${node.slug} is no longer called ${u.to}.`);
+			const taken = graph.getBySlug(u.from);
+			if (taken) throw new RepairError(`The slug "${u.from}" is used by another node now (${taken.id}).`);
+			const back = swap(u.moves).filter((m) => existsSync(m.from));
+			for (const m of back) if (existsSync(m.to)) throw new RepairError(`${m.to} exists again; move it away first.`);
+			graph.setSlug(node.id, u.from);
+			for (const g of u.grants) if (graph.ownGrants(g.id).some((x) => x.path === g.to)) graph.moveGrant(g.id, g.to, g.from);
+			for (const c of u.cwds) if (graph.getNode(c.id)?.cwd === c.to) graph.updateNode(c.id, { cwd: c.from });
+			moveAll(back.reverse());
 			break;
 		}
 		default:
@@ -252,6 +439,8 @@ export function describeRepair(graph: GraphStore, e: LifecycleEventRow): string 
 		case "reassign":
 			return `${n} took over ${e.reason}`;
 		case "stale":
+			return `${n}: ${e.reason}`;
+		case "rename":
 			return `${n}: ${e.reason}`;
 		default:
 			return `${n}: ${e.action}`;

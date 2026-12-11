@@ -16,6 +16,12 @@ interface Snapshot {
 	notices?: string[];
 }
 
+/** Where the task view of a node and its snapshot live (both named by slug). */
+export function viewFiles(graph: GraphStore, slug: string): { view: string; snapshot: string } {
+	const v = graph.defaultVault();
+	return { view: join(v ? join(v.path, TASKS_FOLDER) : hubPaths.views(), `${slug}.md`), snapshot: join(hubPaths.snapshots(), `${slug}.json`) };
+}
+
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 /**
@@ -34,16 +40,15 @@ export class TaskViews {
 	) {}
 
 	dir(): string {
-		const v = this.graph.defaultVault();
-		return v ? join(v.path, TASKS_FOLDER) : hubPaths.views();
+		return dirname(this.pathFor("x"));
 	}
 
 	pathFor(slug: string): string {
-		return join(this.dir(), `${slug}.md`);
+		return viewFiles(this.graph, slug).view;
 	}
 
 	private snapPath(slug: string): string {
-		return join(hubPaths.snapshots(), `${slug}.json`);
+		return viewFiles(this.graph, slug).snapshot;
 	}
 
 	readSnapshot(slug: string): Snapshot | undefined {

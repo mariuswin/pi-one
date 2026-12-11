@@ -496,6 +496,8 @@ export class Lifecycle {
 		const e = this.graph.getLifecycleEvent(id);
 		if (!e) throw new Error(`Unknown change ${id}.`);
 		if (e.undone_at) throw new Error(`Change ${id} was already undone.`);
+		// The node's tasks carry its slug in Beads; pi-one-admin renames that label back first.
+		if (e.action === "rename") throw new Error(`Undo a rename with: pi-one-admin undo ${id} (it also hands the node's tasks back).`);
 		const later = this.graph.lifecycleEventsAfter(e.id, [e.node_id, e.other_id].filter((x): x is string => !!x))[0];
 		if (later) throw new Error(`Undo the later change ${later.id} (${this.describe(later)}) first.`);
 		const node = this.graph.requireNode(e.node_id);

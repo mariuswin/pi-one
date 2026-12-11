@@ -66,6 +66,8 @@ export interface NodeDetail {
 	kind: string;
 	status: "active" | "dormant" | "archived";
 	private: boolean;
+	/** The node's own model class; private nodes run on the private class regardless. */
+	modelClass: ModelClassName;
 	cwd: string | null;
 	filesRoot: string | null;
 	l0: string | null;
@@ -79,6 +81,16 @@ export interface NodeDetail {
 	transcript: TranscriptLine[];
 	sessions: SessionRef[];
 	changes: Change[];
+}
+
+export type ModelClassName = "strong" | "medium" | "cheap";
+
+/** ~/.pi/hub/models.json as hubd reports it: provider, model and effort (thinking level) per class. */
+export interface ModelsInfo {
+	classes: Partial<Record<ModelClassName | "private", { provider: string; model: string; thinking: string | null }>>;
+	levels: string[];
+	error: string | null;
+	note?: string;
 }
 
 export interface UiRequest {
@@ -178,6 +190,9 @@ export const api = {
 	command: (text: string) => call<unknown>("POST", "/api/command", { text }),
 	uiResponse: (id: string, answer: { value?: string; confirmed?: boolean; cancelled?: boolean }) => call<unknown>("POST", "/api/ui-response", { id, ...answer }),
 	restartPi: () => call<unknown>("POST", "/api/pi/restart"),
+	models: () => call<ModelsInfo>("GET", "/api/models"),
+	setModelClass: (slug: string, modelClass: ModelClassName) => call<{ id: string; text: string }>("PUT", "/api/node/model-class", { slug, modelClass }),
+	setEffort: (cls: ModelClassName | "private", level: string | null) => call<ModelsInfo>("PUT", "/api/models/effort", { cls, level }),
 };
 
 export interface ContentBlock {

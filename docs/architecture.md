@@ -75,9 +75,12 @@ nix develop -c node --experimental-transform-types --no-warnings bin/pi-one-admi
 | Command | Effect |
 | --- | --- |
 | `reparent <slug> <parent-slug\|->` | Move a node and its subtree (`-` = top level). Cycles are refused. Nodes whose effective privacy changes get their summaries marked stale. |
-| `privacy <slug> --private\|--public [--force]` | Set the node's own private flag. Descendants inherit it; every node whose effective privacy changes gets its summaries marked stale, so the next pass rewrites them with the model class it has now. `--public` is refused while an ancestor is private, and for a node in a private folder without `--force`. |
+| `privacy <slug> [--private\|--public] [--kind K] [--model-class C] [--force]` | Set the node's own private flag and/or its kind and model class (`strong`, `medium`, `cheap`), as one change. Descendants inherit the flag; every node whose effective privacy changes gets its summaries marked stale, so the next pass rewrites them with the model class it has now (a private node always runs on `private`). `--public` is refused while an ancestor is private, and for a node in a private folder without `--force`. |
 | `move-cwd <slug> <dir> [--force]` | Point the node at another existing folder; its own grants inside the old folder move along. Refused when another node works there (they would be merged) or when the folder is private and the node is not (without `--force`). |
 | `reassign-sessions <from> <to> --session <id\|path> …` | Hand past sessions (`session_source` rows) to another node, as readable past sessions. The live session cannot be moved; sessions of a private node never go to a non-private one. All or nothing. |
+| `reassign-sessions <from> <to> --match P … --other P … [--dry-run]` | Pick the sessions by topic: the user and assistant text of each past session is matched locally against the topic patterns (`--match`) and the patterns for what else the source node works on (`--other`); case-insensitive regular expressions on whole words. Topic-only sessions move, mixed ones stay and are listed by id (session files are never edited), the live session never moves. Prints session ids, paths and hit counts only. |
+| `classify-sessions <slug> --match P … [--other P …]` | The same sorting without changes: per session `topic`, `mixed`, `other`, `none` or `unreadable`, with hit counts. |
+| `rename <slug> <new-slug>` | Give a node another slug; its id stays. Refused for an invalid slug (lowercase letters, digits, dashes, starting with a letter or digit; the same rule as new nodes) or one any node has, archived ones included. Sessions, items, grants, history and the graph edges are keyed by id or path and stay put. What is named by slug moves along in the same change: the workspace folder `~/.pi/hub/nodes/<slug>` (with every node folder and grant inside it), the task view `Tasks/<slug>.md` with its snapshot, and the owner label `node:<slug>` of the node's tasks in Beads (`bd label rename`, done first and handed back on undo). Refused when a target file or folder exists, or when Beads has tasks labelled with the new slug already. Undo it with `pi-one-admin undo`, not `/undo` (the hub cannot relabel the tasks inside its undo). |
 | `stale-summaries <slug>` | Refresh the node's summary on the next lifecycle pass. |
 | `show <slug> [--json]` | Structural facts: parent, children, kind, status, privacy (own or inherited), model class, folder, session counts, grants, whether the summary is stale. |
 | `undo <change-id>` | Revert one repair (later changes on the same nodes first). |
@@ -85,7 +88,7 @@ nix develop -c node --experimental-transform-types --no-warnings bin/pi-one-admi
 Every repair is one short transaction through the graph store (`core/lifecycle/repair.ts`) and is
 recorded in `lifecycle_event` (`auto = 0`) with its undo data, so `/changes` lists it and `/undo`
 reverts it as well. The CLI waits and retries while the database is busy. It works on identifiers
-only: no command reads or prints summaries, briefs or session contents, and its log lines (in
+only: no command prints summaries, briefs or session contents (only the topic matching reads session text, locally), and its log lines (in
 `lifecycle.jsonl`, `by: pi-one-admin`) carry ids and slugs. Session files are never touched. A
 running hub notices changed folders, privacy, ancestry or grants on the node's next turn and rebuilds
 the node's session with the new access rules.
@@ -335,6 +338,16 @@ provider pi knows in `~/.pi/hub/models.json`:
 `private` is optional: the model for [private nodes](#privacy-and-security) and their summaries, for example a
 model in a trusted execution environment. Without it, private nodes use the model selected in pi,
 which is the hub's own model.
+
+`thinking` is the effort: pi's thinking level (`off`, `minimal`, `low`, `medium`, `high`,
+`xhigh`, `max`; a model without a level uses the nearest one it has). It belongs to the class, so
+it applies to every node on that class; the hub itself runs on `private` and takes that class's
+level when it starts. pi-one keeps no per-node effort.
+
+In the GUI the composer row holds both knobs: a node's model class (`strong`/`medium`/`cheap`; the
+same recorded change as `pi-one-admin privacy <slug> --model-class C`, listed under Changes and
+undoable; private nodes show their private model instead) and the effort of the class the node or
+the hub runs on (written to `models.json`; for `private` also applied to the running hub at once).
 
 The file is read before every node turn, so changes apply without a restart, even to a node that
 is already open. A missing file or class falls back to the model currently selected in pi; the

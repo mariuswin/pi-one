@@ -4,6 +4,7 @@ import { isActive, jobStatus, useJobs } from "../jobs";
 import { JobDock, LiveStrip, type Role, ToolChip, ToolRow, Turn } from "./ChatParts";
 import { Composer } from "./Composer";
 import { Markdown } from "./Markdown";
+import { ModelPicker } from "./ModelPicker";
 
 type Sub = "chat" | "claude" | "info";
 
@@ -150,6 +151,7 @@ function NodeChat({ node, reload }: { node: NodeDetail; reload: () => void }) {
 					await api.command(`/ask ${node.slug} ${t}`);
 				}}
 				onStop={() => void api.command("/abort-node")}
+				extra={<ModelPicker node={node} />}
 			/>
 		</div>
 	);

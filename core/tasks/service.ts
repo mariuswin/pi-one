@@ -125,6 +125,24 @@ export class TaskService {
 		readonly hooks: TaskServiceHooks = {},
 	) {}
 
+	/** Number of tasks (open or closed) owned by a node slug. */
+	async ownedCount(slug: string): Promise<number> {
+		return (await this.bd.json<BdIssue[]>(["list", "--all", "-n", "0", "--label", `${OWNER_PREFIX}${slug}`])).length;
+	}
+
+	/** Hands every task of one owner slug to another (the node was renamed): one `bd label rename`. */
+	async renameOwner(from: string, to: string): Promise<number> {
+		try {
+			const r = await this.bd.json<{ renamed?: number }>(["label", "rename", `${OWNER_PREFIX}${from}`, `${OWNER_PREFIX}${to}`]);
+			logEvent("tasks", { op: "rename-owner", origin: "admin", ok: true, from, to, renamed: r.renamed ?? 0 });
+			return r.renamed ?? 0;
+		} catch (e) {
+			const err = mapBdError(e);
+			logEvent("tasks", { op: "rename-owner", origin: "admin", ok: false, from, to, error: err.message });
+			throw err;
+		}
+	}
+
 	async snapshot(): Promise<TaskSnapshot> {
 		const issues = await this.bd.json<BdIssue[]>(["list", "--all", "-n", "0"]);
 		return new Map((issues ?? []).map((i) => [i.id, toTask(i)]));

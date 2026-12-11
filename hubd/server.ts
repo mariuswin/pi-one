@@ -14,7 +14,10 @@ import { WebSocket, WebSocketServer } from "ws";
 import type { GraphStore } from "../core/graph/store.ts";
 import type { NodeRow } from "../core/graph/types.ts";
 import { readClaudeSession, readTranscript } from "../core/import/sessions.ts";
+import type { ModelClass } from "../core/graph/types.ts";
 import { describeEvent } from "../core/lifecycle/lifecycle.ts";
+import { describeRepair, MODEL_CLASSES, RepairError, setPrivacy } from "../core/lifecycle/repair.ts";
+import { loadModelClasses, type ResolvableClass, setClassThinking, THINKING_LEVELS, type ThinkingLevel } from "../core/runtime/models.ts";
 import { lockHolder } from "../core/lock.ts";
 import { hubPaths } from "../core/paths.ts";
 import { tooBroad } from "../core/policy/access.ts";
@@ -170,6 +173,8 @@ function nodeJson(graph: GraphStore, slug: string) {
 		kind: n.kind,
 		status: n.status,
 		private: graph.isPrivate(n.id),
+		/** The node's own class; a private node runs on the `private` class whatever this says. */
+		modelClass: n.model_class,
 		cwd: n.cwd,
 		filesRoot: filesRootOf(graph, n),
 		l0: n.summary_l0,
@@ -184,6 +189,12 @@ function nodeJson(graph: GraphStore, slug: string) {
 		sessions: graph.sessionSources(n.id).map((s) => ({ path: s.path, tool: s.tool, sessionId: s.session_id ?? null, title: s.title ?? s.first_prompt, updated: s.updated_at, messages: s.messages, live: s.adopted === 1 })),
 		changes: graph.lifecycleEvents({ nodeId: n.id, includeUndone: true, limit: 20 }).map((e) => ({ id: e.id, at: e.at, text: describeEvent(graph, e), undone: !!e.undone_at })),
 	};
+}
+
+function modelsJson() {
+	const { map, error } = loadModelClasses();
+	const classes = Object.fromEntries(Object.entries(map).map(([k, v]) => [k, { provider: v.provider, model: v.model, thinking: v.thinking ?? null }]));
+	return { classes, levels: THINKING_LEVELS, error: error ?? null };
 }
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -291,6 +302,33 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 				return send(res, 200, readGuiSettings());
 			case "PUT /api/settings":
 				return send(res, 200, writeGuiSettings(await json<unknown>()));
+			// Model classes and effort: ~/.pi/hub/models.json (provider, model, thinking per class).
+			case "GET /api/models":
+				return send(res, 200, modelsJson());
+			case "PUT /api/node/model-class": {
+				// The same recorded, undoable change as `pi-one-admin privacy <slug> --model-class C`.
+				const { slug, modelClass } = await json<{ slug: string; modelClass: ModelClass }>();
+				try {
+					const e = setPrivacy(g, slug, null, { modelClass });
+					return send(res, 200, { id: e.id, text: describeRepair(g, e) });
+				} catch (e) {
+					if (e instanceof RepairError) return send(res, 400, { error: e.message });
+					throw e;
+				}
+			}
+			case "PUT /api/models/effort": {
+				const { cls, level } = await json<{ cls: ResolvableClass; level: ThinkingLevel | null }>();
+				if (![...MODEL_CLASSES, "private"].includes(cls)) return send(res, 400, { error: `Unknown class "${cls}".` });
+				try {
+					setClassThinking(cls, level);
+				} catch (e) {
+					return send(res, 400, { error: (e as Error).message });
+				}
+				// The hub itself runs on the private class (main.ts); apply the change to it at once.
+				let note: string | undefined;
+				if (cls === "private" && level && pi?.running) await pi.command("set_thinking_level", { level }).catch((e: Error) => (note = `Saved, but the hub did not take it now: ${e.message}`));
+				return send(res, 200, { ...modelsJson(), note });
+			}
 			case "GET /api/changes":
 				return send(res, 200, g.lifecycleEvents({ includeUndone: true, limit: 100 }).map((e) => ({ id: e.id, at: e.at, action: e.action, auto: !!e.auto, text: describeEvent(g, e), undone: !!e.undone_at })));
 			case "GET /api/file": {

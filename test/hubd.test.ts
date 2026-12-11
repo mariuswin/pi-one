@@ -114,14 +114,14 @@ describe("hubd http", () => {
 		close = undefined;
 	});
 
-	async function start() {
+	async function start(pi?: { running: boolean; command: (type: string, fields?: Record<string, unknown>) => Promise<unknown> }) {
 		const l = tempLayout();
 		const g = new GraphStore(":memory:");
 		const proj = join(l.work, "proj");
 		mkdirSync(proj, { recursive: true });
 		writeFileSync(join(proj, "note.md"), "old");
 		g.createNode({ kind: "coding", title: "Proj", cwd: proj });
-		const hubd = createHubd({ graph: g, pi: () => undefined, token: "t0k3n", staticDir: join(l.root, "no-dist"), restartPi: async () => "no pi", piError: () => "no pi" });
+		const hubd = createHubd({ graph: g, pi: () => pi as never, token: "t0k3n", staticDir: join(l.root, "no-dist"), restartPi: async () => "no pi", piError: () => "no pi" });
 		const fakePi = new EventEmitter();
 		hubd.attachPi(fakePi as never);
 		await new Promise<void>((r) => hubd.server.listen(0, "127.0.0.1", r));
@@ -130,8 +130,48 @@ describe("hubd http", () => {
 		const base = `http://127.0.0.1:${port}`;
 		const call = (path: string, init: RequestInit & { headers?: Record<string, string> } = {}) =>
 			fetch(base + path, { ...init, redirect: "manual", headers: { authorization: "Bearer t0k3n", ...init.headers } });
-		return { base, call, proj, port, fakePi };
+		return { base, call, proj, port, fakePi, g, l };
 	}
+
+	it("switches a node's model class as a recorded, undoable change", async () => {
+		const { call, g } = await start();
+		const put = (body: unknown) => call("/api/node/model-class", { method: "PUT", body: JSON.stringify(body) });
+		expect((await (await call("/api/node?slug=proj")).json()).modelClass).toBe("medium");
+		const r = await put({ slug: "proj", modelClass: "strong" });
+		expect(r.status).toBe(200);
+		const { id, text } = await r.json();
+		expect(text).toMatch(/proj: model class medium → strong/);
+		expect(g.requireSlug("proj").model_class).toBe("strong");
+		expect(g.getLifecycleEvent(id)).toMatchObject({ action: "privacy", auto: 0 });
+		expect((await put({ slug: "proj", modelClass: "strong" })).status).toBe(400);
+		expect((await put({ slug: "proj", modelClass: "private" })).status).toBe(400);
+		expect((await put({ slug: "nope", modelClass: "cheap" })).status).toBe(400);
+		const foreign = await call("/api/node/model-class", { method: "PUT", body: JSON.stringify({ slug: "proj", modelClass: "cheap" }), headers: { origin: "http://evil.example" } });
+		expect(foreign.status).toBe(403);
+	});
+
+	it("reads and sets the effort (thinking level) per class in models.json; the private class also goes to the hub", async () => {
+		const sent: unknown[] = [];
+		const { call, l } = await start({ running: true, command: async (type, fields) => void sent.push({ type, ...fields }) });
+		const models = join(l.hub, "models.json");
+		writeFileSync(models, JSON.stringify({ strong: { provider: "p", model: "big", thinking: "high" }, private: { provider: "tee", model: "glm" }, note: "kept" }));
+		const got = await (await call("/api/models")).json();
+		expect(got.classes.strong).toEqual({ provider: "p", model: "big", thinking: "high" });
+		expect(got.classes.private.thinking).toBeNull();
+		expect(got.levels).toContain("xhigh");
+		const put = (body: unknown) => call("/api/models/effort", { method: "PUT", body: JSON.stringify(body) });
+		expect((await put({ cls: "strong", level: "low" })).status).toBe(200);
+		expect(sent).toEqual([]);
+		expect((await put({ cls: "private", level: "max" })).status).toBe(200);
+		expect(sent).toEqual([{ type: "set_thinking_level", level: "max" }]);
+		const raw = JSON.parse(readFileSync(models, "utf8"));
+		expect(raw).toEqual({ strong: { provider: "p", model: "big", thinking: "low" }, private: { provider: "tee", model: "glm", thinking: "max" }, note: "kept" });
+		expect((await put({ cls: "strong", level: null })).status).toBe(200);
+		expect(JSON.parse(readFileSync(models, "utf8")).strong.thinking).toBeUndefined();
+		expect((await put({ cls: "strong", level: "huge" })).status).toBe(400);
+		expect((await put({ cls: "cheap", level: "low" })).status).toBe(400); // no cheap class configured
+		expect((await put({ cls: "nonsense", level: "low" })).status).toBe(400);
+	});
 
 	it("needs the token, the right host and the right origin", async () => {
 		const { base, call, port } = await start();

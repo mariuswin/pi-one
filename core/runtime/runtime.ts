@@ -346,7 +346,7 @@ export class NodeRuntime {
 		const g = this.opts.graph;
 		const n = g.getNode(nodeId);
 		if (!n) return "";
-		return JSON.stringify([n.cwd, n.session_file, n.kind, g.isPrivate(nodeId), g.path(nodeId).map((a) => a.id), g.effectiveGrants(nodeId).map((x) => `${x.mode}:${x.path}`).sort()]);
+		return JSON.stringify([n.slug, n.cwd, n.session_file, n.kind, g.isPrivate(nodeId), g.path(nodeId).map((a) => a.id), g.effectiveGrants(nodeId).map((x) => `${x.mode}:${x.path}`).sort()]);
 	}
 
 	/** Private nodes (or children of private nodes) run only on the `private` class. */

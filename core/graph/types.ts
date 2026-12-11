@@ -36,7 +36,7 @@ export interface NodeRow {
 
 export type LifecycleAction = "dormant" | "archive" | "restore" | "merge" | "split" | "compact" | RepairAction;
 /** Deliberate repairs through bin/pi-one-admin.ts (never automatic). */
-export type RepairAction = "reparent" | "privacy" | "move_cwd" | "reassign" | "stale";
+export type RepairAction = "reparent" | "privacy" | "move_cwd" | "reassign" | "stale" | "rename";
 
 export interface LifecycleEventRow {
 	id: string;
@@ -65,6 +65,7 @@ export interface NewNode {
 
 export interface NodeUpdate {
 	title?: string;
+	kind?: string;
 	cwd?: string | null;
 	sessionFile?: string | null;
 	modelClass?: ModelClass;

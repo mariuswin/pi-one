@@ -4,6 +4,7 @@ import { fmtDuration, jobStatus, pulseOf, useJobs, useTick } from "../jobs";
 import { Composer } from "./Composer";
 import { JobDock, Notice, type NoticeLevel, ReplyCard, ToolChip, ToolRow, type ToolState, Turn } from "./ChatParts";
 import { Markdown } from "./Markdown";
+import { ModelPicker } from "./ModelPicker";
 
 /** One short line per tool call of the hub ("asked offrace", "Claude Code in pi-one"). */
 export function describeTool(name: string, args: Record<string, unknown> = {}): string {
@@ -189,7 +190,7 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 				}}
 				onStop={() => void api.abort()}
 				above={<JobDock jobs={jobs} onOpenNode={onOpenNode} />}
-				extra={model && <span className="composer-model" title="Model of the hub">{model}</span>}
+				extra={<ModelPicker hubModel={model} />}
 			/>
 		</div>
 	);

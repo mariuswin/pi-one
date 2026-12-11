@@ -34,7 +34,8 @@ export class GraphError extends Error {
 	}
 }
 
-const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
+/** Node slugs: lowercase letters, digits and dashes, starting with a letter or digit (also a CHECK in schema.ts). */
+export const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
 
 export function slugify(title: string): string {
 	const s = title
@@ -152,6 +153,15 @@ export class GraphStore {
 		return n;
 	}
 
+	/** Gives a node another slug (its id stays). Same format and uniqueness rules as createNode. */
+	setSlug(id: string, slug: string): NodeRow {
+		if (!SLUG_RE.test(slug)) throw new GraphError("slug-format", `Slug "${slug}" must match ${SLUG_RE} (lowercase letters, digits, dashes).`);
+		const other = this.getBySlug(slug);
+		if (other && other.id !== id) throw new GraphError("slug-unique", `Slug "${slug}" is already used${other.status === "archived" ? " (by an archived node)" : ""}.`);
+		this.db.prepare("UPDATE node SET slug = ? WHERE id = ?").run(slug, id);
+		return this.requireNode(id);
+	}
+
 	getBySlug(slug: string): NodeRow | undefined {
 		return this.db.prepare("SELECT * FROM node WHERE slug = ?").get(slug) as NodeRow | undefined;
 	}
@@ -243,6 +253,7 @@ export class GraphStore {
 	updateNode(id: string, patch: NodeUpdate): NodeRow {
 		const map: Record<keyof NodeUpdate, string> = {
 			title: "title",
+			kind: "kind",
 			cwd: "cwd",
 			sessionFile: "session_file",
 			modelClass: "model_class",
