@@ -4,6 +4,10 @@
 pi-one decides which session the work belongs in, creates that session when there is none, and
 keeps every session small and focused. You stop juggling sessions, folders and context by hand.
 
+> [!WARNING]
+> **Experimental software — under active development and unstable.** It is, however,
+> the author's daily driver: expect rough edges and breaking changes, not abandonment.
+
 pi-one is a [pi](https://github.com/earendil-works/pi) package. Below the hub lives a graph of
 ordinary pi sessions, the **nodes**: one per repository, project, area or notes vault. Each node
 keeps its own context and tools; the hub keeps a one-line summary of each of them.
