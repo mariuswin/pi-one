@@ -11,6 +11,8 @@
     {
       packages = forAll (pkgs: rec {
         bd = pkgs.callPackage ./nix/bd.nix { };
+        # Desktop window (Tauri 2) with hubd, the web GUI, a .desktop entry and icons.
+        pi-one-gui = pkgs.callPackage ./nix/pi-one-gui.nix { };
         default = bd;
       });
 
