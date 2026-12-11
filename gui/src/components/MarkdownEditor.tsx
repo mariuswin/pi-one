@@ -10,7 +10,21 @@ import { renderMermaid } from "./Markdown";
  * views stay readable for other tools. Relative images are loaded through hubd; ```mermaid blocks
  * get a diagram preview, $…$ math is rendered by Crepe's LaTeX feature.
  */
-export function MarkdownEditor({ path, onDirty }: { path: string; onDirty?: (dirty: boolean) => void }) {
+export function MarkdownEditor({
+	path,
+	onDirty,
+	onRead,
+	scrollRatio,
+	onMissing,
+}: {
+	path: string;
+	onDirty?: (dirty: boolean) => void;
+	/** Back to the reading view (offered while nothing is unsaved). */
+	onRead?: () => void;
+	/** Where to scroll after loading, as a share of the scrollable height (keeps the reader's place). */
+	scrollRatio?: number;
+	onMissing?: () => void;
+}) {
 	const host = useRef<HTMLDivElement>(null);
 	const crepe = useRef<Crepe | undefined>(undefined);
 	const mtime = useRef<string | undefined>(undefined);
@@ -20,6 +34,9 @@ export function MarkdownEditor({ path, onDirty }: { path: string; onDirty?: (dir
 	const [dirty, setDirty] = useState(false);
 	const dirtyCb = useRef(onDirty);
 	dirtyCb.current = onDirty;
+	const onMissingRef = useRef(onMissing);
+	onMissingRef.current = onMissing;
+	const ratio = useRef(scrollRatio);
 
 	const mark = useCallback((d: boolean) => {
 		setDirty(d);
@@ -41,6 +58,7 @@ export function MarkdownEditor({ path, onDirty }: { path: string; onDirty?: (dir
 			if (e instanceof ApiError && e.status === 404) {
 				mtime.current = undefined;
 				setState("missing");
+				onMissingRef.current?.();
 			} else {
 				setState("error");
 				setMessage((e as Error).message);
@@ -73,6 +91,14 @@ export function MarkdownEditor({ path, onDirty }: { path: string; onDirty?: (dir
 		await c.create();
 		crepe.current = c;
 		mark(false);
+		const body = host.current;
+		if (body && ratio.current) {
+			const r = ratio.current;
+			ratio.current = undefined;
+			requestAnimationFrame(() => {
+				body.scrollTop = r * (body.scrollHeight - body.clientHeight);
+			});
+		}
 	}, [path, mark]);
 
 	const save = useCallback(async () => {
@@ -124,9 +150,14 @@ export function MarkdownEditor({ path, onDirty }: { path: string; onDirty?: (dir
 				<button onClick={() => void load()} title="Discard changes and load the file again">
 					Reload
 				</button>
-				<button onClick={() => void save()} disabled={!dirty && state !== "missing"}>
+				<button className="primary" onClick={() => void save()} disabled={!dirty && state !== "missing"}>
 					Save (Ctrl+S)
 				</button>
+				{onRead && (
+					<button onClick={onRead} disabled={dirty || state === "missing"} title={dirty ? "Save or reload first" : "Back to the reading view"}>
+						Done
+					</button>
+				)}
 			</div>
 			{state === "error" && <div className="error-bar">{message}</div>}
 			<div className="editor-body" ref={host} />

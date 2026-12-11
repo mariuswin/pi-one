@@ -1,7 +1,9 @@
 import mermaid from "mermaid";
-import { memo, useEffect, useId, useState } from "react";
+import { memo, type ReactNode, useEffect, useId, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { api, resolvePath } from "../api";
+import { CodeBlock } from "./CodeBlock";
 
 mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict" });
 
@@ -29,21 +31,66 @@ export function Mermaid({ source }: { source: string }) {
 	return svg ? <div className="mermaid" dangerouslySetInnerHTML={{ __html: svg }} /> : <div className="muted">diagram…</div>;
 }
 
-/** Markdown for chat messages: GFM tables, task lists, code, mermaid diagrams. Raw HTML is not rendered. */
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+/** Plain text of a hast node (for heading ids). */
+function textOfNode(n: unknown): string {
+	const x = n as { type?: string; value?: string; children?: unknown[] };
+	if (x?.type === "text") return x.value ?? "";
+	return (x?.children ?? []).map(textOfNode).join("");
+}
+
+export const slugify = (t: string) =>
+	t
+		.toLowerCase()
+		.trim()
+		.replace(/[^\p{L}\p{N}\s-]/gu, "")
+		.replace(/\s+/g, "-") || "section";
+
+export interface MarkdownOptions {
+	/** The file the text comes from: relative images load through hubd, relative .md links open in the GUI. */
+	baseFile?: string;
+	onOpenFile?: (path: string) => void;
+	/** Give headings ids (for a table of contents). */
+	anchors?: boolean;
+}
+
+/** Markdown for chat messages and documents: GFM tables, task lists, highlighted code, mermaid diagrams. Raw HTML is not rendered. */
+export const Markdown = memo(function Markdown({ text, baseFile, onOpenFile, anchors }: { text: string } & MarkdownOptions) {
+	const used = new Map<string, number>();
+	const heading = (Tag: "h1" | "h2" | "h3" | "h4") =>
+		function H({ node, children }: { node?: unknown; children?: ReactNode }) {
+			if (!anchors) return <Tag>{children}</Tag>;
+			const base = slugify(textOfNode(node));
+			const n = used.get(base) ?? 0;
+			used.set(base, n + 1);
+			const id = n ? `${base}-${n}` : base;
+			return (
+				<Tag id={id}>
+					<a className="anchor" href={`#${id}`} aria-hidden tabIndex={-1}>
+						#
+					</a>
+					{children}
+				</Tag>
+			);
+		};
 	return (
 		<div className="md">
 			<ReactMarkdown
 				remarkPlugins={[remarkGfm]}
 				components={{
-					// Code blocks carry their language as a label; mermaid blocks render as diagrams instead.
-					pre({ node, children }) {
-						const cls = (node?.children?.[0] as { properties?: { className?: unknown } } | undefined)?.properties?.className;
+					h1: heading("h1"),
+					h2: heading("h2"),
+					h3: heading("h3"),
+					h4: heading("h4"),
+					// Fenced code: language label, colours, copy; mermaid renders as a diagram.
+					pre({ node }) {
+						const code = (node?.children?.[0] ?? {}) as { properties?: { className?: unknown } };
+						const cls = code.properties?.className;
 						const lang = (Array.isArray(cls) ? cls.map(String) : []).find((c) => c.startsWith("language-"))?.slice(9);
-						if (lang === "mermaid") return <>{children}</>;
-						return <pre data-lang={lang}>{children}</pre>;
+						const src = textOfNode(code).replace(/\n$/, "");
+						if (lang === "mermaid") return <Mermaid source={src} />;
+						return <CodeBlock lang={lang} code={src} />;
 					},
-					// Wide tables scroll instead of widening the chat.
+					// Wide tables scroll instead of widening the column.
 					table({ children }) {
 						return (
 							<div className="md-table">
@@ -52,14 +99,32 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
 						);
 					},
 					code({ className, children }) {
-						const lang = /language-(\w+)/.exec(className ?? "")?.[1];
-						const src = String(children).replace(/\n$/, "");
-						if (lang === "mermaid") return <Mermaid source={src} />;
 						return <code className={className}>{children}</code>;
 					},
+					img({ src, alt }) {
+						const url = String(src ?? "");
+						const resolved = baseFile && url && !/^(https?:|data:|blob:)/.test(url) ? api.assetUrl(resolvePath(baseFile, url)) : url;
+						return <img src={resolved} alt={alt ?? ""} loading="lazy" />;
+					},
 					a({ href, children }) {
+						const h = String(href ?? "");
+						if (h.startsWith("#")) return <a href={h}>{children}</a>;
+						const local = baseFile && onOpenFile && !/^[a-z][a-z0-9+.-]*:/i.test(h) && /\.(md|markdown)(#.*)?$/i.test(h);
+						if (local) {
+							return (
+								<a
+									href={h}
+									onClick={(e) => {
+										e.preventDefault();
+										onOpenFile!(resolvePath(baseFile!, h.replace(/#.*$/, "")));
+									}}
+								>
+									{children}
+								</a>
+							);
+						}
 						return (
-							<a href={href} target="_blank" rel="noreferrer noopener">
+							<a href={h} target="_blank" rel="noreferrer noopener">
 								{children}
 							</a>
 						);

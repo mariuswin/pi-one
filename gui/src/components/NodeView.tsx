@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type NodeDetail, onServer, type TranscriptLine } from "../api";
 import { type Role, ToolChip, ToolRow, Turn } from "./ChatParts";
+import { Composer } from "./Composer";
 import { Markdown } from "./Markdown";
 
 type Sub = "chat" | "claude" | "files" | "info";
@@ -101,49 +102,6 @@ function Transcript({ lines, live, empty, who }: { lines: TranscriptLine[]; live
 			)}
 			<div ref={end} />
 		</div>
-	);
-}
-
-function Composer({ busy, placeholder, onSend, onStop, extra }: { busy: boolean; placeholder: string; onSend: (t: string) => Promise<void>; onStop: () => void; extra?: React.ReactNode }) {
-	const [input, setInput] = useState("");
-	const [error, setError] = useState<string>();
-	const send = async () => {
-		const t = input.trim();
-		if (!t || busy) return;
-		setInput("");
-		try {
-			await onSend(t);
-			setError(undefined);
-		} catch (e) {
-			setError((e as Error).message);
-			setInput(t);
-		}
-	};
-	return (
-		<>
-			{error && <div className="error-bar">{error}</div>}
-			<div className="composer">
-				<textarea
-					value={input}
-					placeholder={placeholder}
-					onChange={(e) => setInput(e.target.value)}
-					onKeyDown={(e) => {
-						if (e.key === "Enter" && !e.shiftKey) {
-							e.preventDefault();
-							void send();
-						}
-					}}
-				/>
-				{extra}
-				{busy ? (
-					<button className="danger" onClick={onStop}>
-						Stop
-					</button>
-				) : (
-					<button onClick={() => void send()}>Send</button>
-				)}
-			</div>
-		</>
 	);
 }
 

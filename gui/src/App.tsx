@@ -4,17 +4,18 @@ import { ChangesView } from "./components/ChangesView";
 import { Dialogs } from "./components/Dialogs";
 import { GraphView } from "./components/GraphView";
 import { HubChat } from "./components/HubChat";
-import { MarkdownEditor } from "./components/MarkdownEditor";
+import { DocsView } from "./components/DocsView";
+import { DocView } from "./components/DocView";
 import { NodeView } from "./components/NodeView";
 import { TreeView } from "./components/TreeView";
 import { ZoomControl } from "./components/ZoomControl";
 
-type Tab = { id: string; kind: "hub" } | { id: string; kind: "graph" } | { id: string; kind: "changes" } | { id: string; kind: "node"; slug: string } | { id: string; kind: "file"; path: string };
+type Tab = { id: string; kind: "hub" } | { id: string; kind: "graph" } | { id: string; kind: "changes" } | { id: string; kind: "docs" } | { id: string; kind: "node"; slug: string } | { id: string; kind: "file"; path: string };
 
 const HUB: Tab = { id: "hub", kind: "hub" };
 
 export function App() {
-	const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [] });
+	const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [], vaults: [] });
 	const [tabs, setTabs] = useState<Tab[]>([HUB, { id: "graph", kind: "graph" }]);
 	const [active, setActive] = useState("hub");
 	const [dirty, setDirty] = useState<Set<string>>(new Set());
@@ -94,6 +95,8 @@ export function App() {
 				return "Graph";
 			case "changes":
 				return "Changes";
+			case "docs":
+				return "Docs";
 			case "node":
 				return graph.nodes.find((n) => n.slug === t.slug)?.title ?? t.slug;
 			case "file":
@@ -108,6 +111,7 @@ export function App() {
 				<div className="side-actions">
 					<button onClick={() => setActive("hub")}>Hub</button>
 					<button onClick={() => open({ id: "graph", kind: "graph" })}>Graph</button>
+					<button onClick={() => open({ id: "docs", kind: "docs" })}>Docs</button>
 					<button onClick={() => open({ id: "changes", kind: "changes" })}>Changes</button>
 				</div>
 				<TreeView graph={graph} onOpen={openNode} active={activeSlug} showArchived={showArchived} />
@@ -163,10 +167,12 @@ export function App() {
 							{t.kind === "hub" && <HubChat onOpenNode={openNode} />}
 							{t.kind === "graph" && <GraphView graph={graph} onOpen={openNode} showArchived={showArchived} visible={t.id === active} />}
 							{t.kind === "changes" && <ChangesView />}
+							{t.kind === "docs" && <DocsView graph={graph} onOpenFile={openFile} />}
 							{t.kind === "node" && <NodeView slug={t.slug} onOpenFile={openFile} onOpenNode={openNode} />}
 							{t.kind === "file" && (
-								<MarkdownEditor
+								<DocView
 									path={t.path}
+									onOpenFile={openFile}
 									onDirty={(d) =>
 										setDirty((s) => {
 											const n = new Set(s);

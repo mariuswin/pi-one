@@ -12,6 +12,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import type { GraphStore } from "../core/graph/store.ts";
+import type { NodeRow } from "../core/graph/types.ts";
 import { readClaudeSession, readTranscript } from "../core/import/sessions.ts";
 import { describeEvent } from "../core/lifecycle/lifecycle.ts";
 import { lockHolder } from "../core/lock.ts";
@@ -122,8 +123,14 @@ export function writeGuiSettings(patch: unknown): GuiSettings {
 	return next;
 }
 
+/** The folder whose Markdown files the GUI lists for a node: its vault, else its own folder (not the whole home). */
+export function filesRootOf(graph: GraphStore, n: NodeRow): string | null {
+	return graph.vaultForNode(n.id)?.path ?? (n.cwd && !tooBroad(n.cwd) ? n.cwd : null);
+}
+
 export function graphJson(graph: GraphStore) {
-	const vaults = new Set(graph.listVaults().map((v) => v.node_id));
+	const vaultRows = graph.listVaults();
+	const vaults = new Set(vaultRows.map((v) => v.node_id));
 	const sources = graph.sessionSources();
 	const nodes = graph.listNodes().map((n) => ({
 		id: n.id,
@@ -141,16 +148,21 @@ export function graphJson(graph: GraphStore) {
 		vault: vaults.has(n.id),
 		piSessions: sources.filter((s) => s.node_id === n.id && s.tool === "pi").length + (n.session_file ? 1 : 0),
 		claudeSessions: sources.filter((s) => s.node_id === n.id && s.tool === "claude").length,
+		filesRoot: n.status === "archived" ? null : filesRootOf(graph, n),
 	}));
 	const edges = graph.db.prepare("SELECT from_id, to_id, type FROM edge").all() as { from_id: string; to_id: string; type: string }[];
-	return { nodes, edges };
+	// Registered notes vaults (/vault scan in pi registers them; the GUI only lists them).
+	const slugOf = new Map(graph.listNodes().map((n) => [n.id, n]));
+	const vaultList = vaultRows
+		.filter((v) => slugOf.get(v.node_id)?.status !== "archived")
+		.map((v) => ({ slug: slugOf.get(v.node_id)?.slug ?? v.node_id, path: v.path, kind: v.kind, isDefault: v.is_default === 1, private: graph.isPrivate(v.node_id) }));
+	return { nodes, edges, vaults: vaultList };
 }
 
 function nodeJson(graph: GraphStore, slug: string) {
 	const n = graph.getBySlug(slug);
 	if (!n) return undefined;
 	const live = n.session_file && existsSync(n.session_file) ? readTranscript(n.session_file, "pi").slice(-400) : [];
-	const vault = graph.vaultForNode(n.id);
 	return {
 		id: n.id,
 		slug: n.slug,
@@ -159,7 +171,7 @@ function nodeJson(graph: GraphStore, slug: string) {
 		status: n.status,
 		private: graph.isPrivate(n.id),
 		cwd: n.cwd,
-		filesRoot: vault?.path ?? (n.cwd && !tooBroad(n.cwd) ? n.cwd : null),
+		filesRoot: filesRootOf(graph, n),
 		l0: n.summary_l0,
 		l1: n.summary_l1,
 		brief: n.brief,

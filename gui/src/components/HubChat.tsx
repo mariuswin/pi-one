@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type ContentBlock, type HubMessage, onServer, textOf } from "../api";
+import { Composer } from "./Composer";
 import { Notice, type NoticeLevel, ToolChip, ToolRow, type ToolState, Turn } from "./ChatParts";
 import { Markdown } from "./Markdown";
 
@@ -85,7 +86,6 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 	const [notices, setNotices] = useState<NoticeItem[]>([]);
 	/** Tool calls that started and have not ended yet. */
 	const [running, setRunning] = useState<ReadonlySet<string>>(new Set());
-	const [input, setInput] = useState("");
 	const [error, setError] = useState<string>();
 	const [model, setModel] = useState<string>();
 	const end = useRef<HTMLDivElement>(null);
@@ -162,18 +162,6 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 		if (log) log.scrollTop = log.scrollHeight;
 	}, [messages, draft, notices]);
 
-	const send = async () => {
-		const text = input.trim();
-		if (!text) return;
-		setInput("");
-		try {
-			await api.prompt(text, busy ? "followUp" : undefined);
-		} catch (e) {
-			setError((e as Error).message);
-			setInput(text);
-		}
-	};
-
 	const items = timeline(messages, notices);
 	return (
 		<div className="chat">
@@ -195,28 +183,15 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 				<div ref={end} />
 			</div>
 			{error && <div className="error-bar">{error}</div>}
-			<div className="composer">
-				<textarea
-					value={input}
-					placeholder={busy ? "The hub is working — your message is queued" : "Message the hub (Enter sends, Shift+Enter new line, /commands work too)"}
-					onChange={(e) => setInput(e.target.value)}
-					onKeyDown={(e) => {
-						if (e.key === "Enter" && !e.shiftKey) {
-							e.preventDefault();
-							void send();
-						}
-					}}
-				/>
-				{busy ? (
-					<button className="danger" onClick={() => void api.abort()}>
-						Stop
-					</button>
-				) : (
-					<button className="primary" onClick={() => void send()}>
-						Send
-					</button>
-				)}
-			</div>
+			<Composer
+				busy={busy}
+				sendWhileBusy
+				placeholder={busy ? "The hub is working — your message is queued" : "Message the hub (Enter sends, Shift+Enter new line, /commands work too)"}
+				onSend={async (text) => {
+					await api.prompt(text, busy ? "followUp" : undefined);
+				}}
+				onStop={() => void api.abort()}
+			/>
 		</div>
 	);
 }

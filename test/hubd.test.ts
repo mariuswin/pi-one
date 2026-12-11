@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { GraphStore } from "../core/graph/store.ts";
 import { acquireLock, lockHolder } from "../core/lock.ts";
 import { checkFile, FileAccessError, listMarkdown } from "../hubd/files.ts";
-import { cleanGuiSettings, createHubd, stripThinking, toClient } from "../hubd/server.ts";
+import { cleanGuiSettings, createHubd, graphJson, stripThinking, toClient } from "../hubd/server.ts";
 import { tempLayout } from "./helpers.ts";
 
 function status(fn: () => unknown): number | undefined {
@@ -185,5 +185,28 @@ describe("hubd http", () => {
 		const outside = await call(`/api/file?path=${encodeURIComponent("/etc/passwd")}`);
 		expect(outside.status).toBe(403);
 		expect((await call("/api/hub/prompt", { method: "POST", body: JSON.stringify({ text: "hi" }) })).status).toBe(503);
+	});
+});
+
+describe("hubd graph json for the Docs view", () => {
+	it("lists vaults and the folder each node's Markdown files come from", () => {
+		const l = tempLayout();
+		const g = new GraphStore(":memory:");
+		const notesDir = join(l.work, "notes");
+		mkdirSync(notesDir, { recursive: true });
+		const proj = g.createNode({ kind: "coding", title: "Proj", cwd: join(l.work, "proj") });
+		const notes = g.createNode({ kind: "notes", title: "Notes", private: true });
+		g.addVault(notes.id, notesDir, "obsidian");
+		const home = g.createNode({ kind: "general", title: "Home", cwd: process.env.HOME });
+		const old = g.createNode({ kind: "coding", title: "Old", cwd: join(l.work, "old") });
+		g.updateNode(old.id, { status: "archived" });
+		const j = graphJson(g);
+		const root = (id: string) => j.nodes.find((n) => n.id === id)?.filesRoot;
+		expect(root(proj.id)).toBe(join(l.work, "proj"));
+		expect(root(notes.id)).toBe(notesDir);
+		expect(root(home.id)).toBeNull(); // never the whole home folder
+		expect(root(old.id)).toBeNull();
+		expect(j.vaults).toEqual([{ slug: "notes", path: notesDir, kind: "obsidian", isDefault: expect.any(Boolean), private: true }]);
+		expect(graphJson(new GraphStore(":memory:")).vaults).toEqual([]);
 	});
 });
