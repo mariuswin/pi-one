@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type NodeDetail, onServer, type TranscriptLine } from "../api";
+import { type Role, ToolChip, ToolRow, Turn } from "./ChatParts";
 import { Markdown } from "./Markdown";
 
 type Sub = "chat" | "claude" | "files" | "info";
@@ -67,7 +68,7 @@ export function NodeView({ slug, onOpenFile, onOpenNode }: { slug: string; onOpe
 	);
 }
 
-function Transcript({ lines, live, empty }: { lines: TranscriptLine[]; live?: Live; empty: string }) {
+function Transcript({ lines, live, empty, who }: { lines: TranscriptLine[]; live?: Live; empty: string; who: { role: Role; label: string } }) {
 	const end = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		const log = end.current?.parentElement;
@@ -78,21 +79,25 @@ function Transcript({ lines, live, empty }: { lines: TranscriptLine[]; live?: Li
 			{!lines.length && !live && <div className="empty">{empty}</div>}
 			{lines.map((l, i) =>
 				l.role === "user" ? (
-					<div key={i} className="msg user">
-						{l.text}
-					</div>
+					<Turn key={i} role="user" label="Prompt" at={l.at}>
+						<div className="user-text">{l.text}</div>
+					</Turn>
 				) : (
-					<div key={i} className="msg assistant">
+					<Turn key={i} role={who.role} label={who.label} at={l.at} continued={lines[i - 1]?.role === "assistant"}>
 						<Markdown text={l.text} />
-					</div>
+					</Turn>
 				),
 			)}
 			{live && (
-				<div className="msg assistant">
-					{live.tool && <div className="tool running">⚙ {live.tool}</div>}
+				<Turn role={who.role} label={who.label} live>
+					{live.tool && (
+						<ToolRow>
+							<ToolChip label={live.tool} state="running" />
+						</ToolRow>
+					)}
 					{live.text ? <Markdown text={live.text} /> : <div className="muted thinking">working…</div>}
-					{live.error && <div className="error-bar">{live.error}</div>}
-				</div>
+					{live.error && <div className="error-bar inline">{live.error}</div>}
+				</Turn>
 			)}
 			<div ref={end} />
 		</div>
@@ -172,7 +177,7 @@ function NodeChat({ node, reload }: { node: NodeDetail; reload: () => void }) {
 	const lines = pending ? [...node.transcript, { role: "user" as const, text: pending }] : node.transcript;
 	return (
 		<div className="chat">
-			<Transcript lines={lines} live={live} empty="No conversation yet. Write the first message." />
+			<Transcript lines={lines} live={live} who={{ role: "node", label: `◆ ${node.slug}` }} empty="No conversation yet. Write the first message." />
 			<Composer
 				busy={!!live && !live.error}
 				placeholder={`Message ${node.slug} directly (its own session; the hub is not involved)`}
@@ -228,7 +233,7 @@ function ClaudePanel({ node, reload }: { node: NodeDetail; reload: () => void })
 				<span className="muted small">Runs headless in {node.cwd ?? "the node folder"}, in the node's sandbox.</span>
 			</div>
 			<div className="chat">
-				<Transcript lines={pending ? [...lines, { role: "user", text: pending }] : lines} live={live} empty="Give Claude Code a task. It continues the newest session unless you tick “new session”." />
+				<Transcript lines={pending ? [...lines, { role: "user", text: pending }] : lines} live={live} who={{ role: "claude", label: "Claude Code" }} empty="Give Claude Code a task. It continues the newest session unless you tick “new session”." />
 				<Composer
 					busy={!!live && !live.error}
 					placeholder="Brief for Claude Code: goal, context, what done means"
@@ -286,7 +291,7 @@ function FilesPanel({ slug, onOpenFile }: { slug: string; onOpenFile: (path: str
 }
 
 function InfoPanel({ node, onOpenNode }: { node: NodeDetail; onOpenNode: (slug: string) => void }) {
-	const [past, setPast] = useState<{ title: string; lines: TranscriptLine[] }>();
+	const [past, setPast] = useState<{ title: string; tool: string; lines: TranscriptLine[] }>();
 	return (
 		<div className="info pad">
 			<dl>
@@ -331,7 +336,7 @@ function InfoPanel({ node, onOpenNode }: { node: NodeDetail; onOpenNode: (slug: 
 			)}
 			<h4>Sessions</h4>
 			{node.sessions.map((s) => (
-				<div key={s.path} className="file-row" onClick={() => api.transcript(s.path).then((t) => setPast({ title: s.title ?? s.path, lines: t.lines }))}>
+				<div key={s.path} className="file-row" onClick={() => api.transcript(s.path).then((t) => setPast({ title: s.title ?? s.path, tool: s.tool, lines: t.lines }))}>
 					<span>
 						{s.tool === "claude" ? "CC" : "pi"} · {s.title ?? "untitled"}
 					</span>
@@ -356,7 +361,7 @@ function InfoPanel({ node, onOpenNode }: { node: NodeDetail; onOpenNode: (slug: 
 					<div className="modal-box wide" onClick={(e) => e.stopPropagation()}>
 						<div className="card-title">{past.title}</div>
 						<div className="modal-scroll">
-							<Transcript lines={past.lines} empty="Empty." />
+							<Transcript lines={past.lines} who={{ role: past.tool === "claude" ? "claude" : "node", label: past.tool === "claude" ? "Claude Code" : `◆ ${node.slug}` }} empty="Empty." />
 						</div>
 						<button onClick={() => setPast(undefined)}>Close</button>
 					</div>

@@ -36,6 +36,21 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
 			<ReactMarkdown
 				remarkPlugins={[remarkGfm]}
 				components={{
+					// Code blocks carry their language as a label; mermaid blocks render as diagrams instead.
+					pre({ node, children }) {
+						const cls = (node?.children?.[0] as { properties?: { className?: unknown } } | undefined)?.properties?.className;
+						const lang = (Array.isArray(cls) ? cls.map(String) : []).find((c) => c.startsWith("language-"))?.slice(9);
+						if (lang === "mermaid") return <>{children}</>;
+						return <pre data-lang={lang}>{children}</pre>;
+					},
+					// Wide tables scroll instead of widening the chat.
+					table({ children }) {
+						return (
+							<div className="md-table">
+								<table>{children}</table>
+							</div>
+						);
+					},
 					code({ className, children }) {
 						const lang = /language-(\w+)/.exec(className ?? "")?.[1];
 						const src = String(children).replace(/\n$/, "");

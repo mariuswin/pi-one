@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type ContentBlock, type HubMessage, onServer, textOf } from "../api";
+import { Notice, type NoticeLevel, ToolChip, ToolRow, type ToolState, Turn } from "./ChatParts";
 import { Markdown } from "./Markdown";
 
 /** One short line per tool call of the hub ("asked offrace", "Claude Code in pi-one"). */
@@ -25,23 +26,65 @@ export function describeTool(name: string, args: Record<string, unknown> = {}): 
 	}
 }
 
+/** The hub's reply while it streams. Its tool calls show in the turn above (they are messages already). */
 interface Draft {
 	text: string;
 	thinking: boolean;
-	tools: { id: string; label: string; done: boolean; error: boolean }[];
 }
 
-interface View {
-	title: string;
-	lines: string[];
+/** Things around the conversation that the GUI saw live: command views and notifications. */
+interface NoticeItem {
 	at: number;
+	level: NoticeLevel;
+	title?: string;
+	text?: string;
+	lines?: string[];
+}
+
+type Item =
+	| { kind: "user"; m: HubMessage; t: number }
+	| { kind: "hub"; ms: HubMessage[]; t: number }
+	| { kind: "message"; m: HubMessage; t: number }
+	| { kind: "notice"; n: NoticeItem; t: number };
+
+const level = (l: unknown): NoticeLevel => (l === "warning" || l === "error" ? l : "info");
+
+/**
+ * Turns the hub's messages into speaker turns: consecutive assistant messages and their tool
+ * results form one hub turn. Notices are placed by time; messages without a time keep their place.
+ */
+export function timeline(messages: HubMessage[], notices: NoticeItem[]): Item[] {
+	const items: Item[] = [];
+	let t = 0;
+	for (const m of messages) {
+		t = m.timestamp ?? t;
+		if (m.role === "assistant" || m.role === "toolResult") {
+			const last = items.at(-1);
+			if (last?.kind === "hub") last.ms.push(m);
+			else items.push({ kind: "hub", ms: [m], t });
+		} else if (m.role === "user") items.push({ kind: "user", m, t });
+		else items.push({ kind: "message", m, t });
+	}
+	const out: Item[] = [];
+	const pending = [...notices].sort((a, b) => a.at - b.at);
+	for (const it of items) {
+		while (pending.length && pending[0]!.at < it.t) {
+			const n = pending.shift()!;
+			out.push({ kind: "notice", n, t: n.at });
+		}
+		out.push(it);
+	}
+	for (const n of pending) out.push({ kind: "notice", n, t: n.at });
+	return out;
 }
 
 export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) {
 	const [messages, setMessages] = useState<HubMessage[]>([]);
 	const [draft, setDraft] = useState<Draft>();
 	const [busy, setBusy] = useState(false);
-	const [views, setViews] = useState<View[]>([]);
+	const [notices, setNotices] = useState<NoticeItem[]>([]);
+	/** Tool calls that started and have not ended yet. */
+	const [running, setRunning] = useState<ReadonlySet<string>>(new Set());
 	const [input, setInput] = useState("");
 	const [error, setError] = useState<string>();
 	const [model, setModel] = useState<string>();
@@ -68,44 +111,46 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 			if (m.type === "connection" && m.open) reload();
 			if (m.type === "gui" && m.event.type === "view") {
 				const { title, lines } = m.event;
-				setViews((v) => [...v.slice(-4), { title, lines, at: Date.now() }]);
+				const lv = level(m.event.level);
+				setNotices((v) => [...v.slice(-30), { title, lines, level: lv, at: Date.now() }]);
+			}
+			if (m.type === "ui" && m.request.method === "notify" && m.request.message) {
+				const { message, notifyType } = m.request;
+				setNotices((v) => [...v.slice(-30), { text: message, level: level(notifyType), at: Date.now() }]);
 			}
 			if (m.type !== "pi") return;
 			const r = m.record;
 			switch (r.type) {
 				case "agent_start":
 					setBusy(true);
-					setDraft({ text: "", thinking: false, tools: [] });
+					setDraft({ text: "", thinking: false });
 					break;
 				case "thinking":
-					setDraft((d) => ({ ...(d ?? { text: "", tools: [] }), thinking: true }));
+					setDraft((d) => ({ text: d?.text ?? "", thinking: true }));
 					break;
 				case "text_delta":
-					setDraft((d) => ({ ...(d ?? { tools: [] }), thinking: false, text: (d?.text ?? "") + String(r.delta ?? "") }));
+					setDraft((d) => ({ thinking: false, text: (d?.text ?? "") + String(r.delta ?? "") }));
 					break;
-				case "tool_execution_start": {
-					let args: Record<string, unknown> = {};
-					try {
-						args = JSON.parse(String(r.args ?? "{}")) as Record<string, unknown>;
-					} catch {
-						// shortened
-					}
-					const label = describeTool(String(r.toolName), args);
-					setDraft((d) => ({ ...(d ?? { text: "", thinking: false }), tools: [...(d?.tools ?? []), { id: String(r.toolCallId), label, done: false, error: false }] }));
+				case "tool_execution_start":
+					setRunning((s) => new Set(s).add(String(r.toolCallId)));
 					break;
-				}
 				case "tool_execution_end":
-					setDraft((d) => d && { ...d, tools: d.tools.map((t) => (t.id === r.toolCallId ? { ...t, done: true, error: !!r.isError } : t)) });
+					setRunning((s) => {
+						const n = new Set(s);
+						n.delete(String(r.toolCallId));
+						return n;
+					});
 					break;
 				case "message_end": {
 					const msg = r.message as HubMessage;
 					setMessages((ms) => [...ms, msg]);
-					if (msg.role === "assistant") setDraft((d) => d && { ...d, text: "", thinking: false });
+					if (msg.role === "assistant") setDraft((d) => d && { text: "", thinking: false });
 					break;
 				}
 				case "agent_settled":
 					setBusy(false);
 					setDraft(undefined);
+					setRunning(new Set());
 					reload();
 					break;
 			}
@@ -113,8 +158,9 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 	}, [reload]);
 
 	useEffect(() => {
-		{ const log = end.current?.parentElement; if (log) log.scrollTop = log.scrollHeight; }
-	}, [messages, draft, views]);
+		const log = end.current?.parentElement;
+		if (log) log.scrollTop = log.scrollHeight;
+	}, [messages, draft, notices]);
 
 	const send = async () => {
 		const text = input.trim();
@@ -128,6 +174,7 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 		}
 	};
 
+	const items = timeline(messages, notices);
 	return (
 		<div className="chat">
 			<div className="chat-head">
@@ -137,24 +184,13 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 			</div>
 			<div className="chat-log">
 				{messages.length === 0 && !draft && <div className="empty">Talk to the hub: it knows all your sessions, asks them, opens them and delegates work.</div>}
-				{messages.map((m, i) => (
-					<MessageView key={i} m={m} onOpenNode={onOpenNode} />
+				{items.map((it, i) => (
+					<ItemView key={i} it={it} running={running} onOpenNode={onOpenNode} />
 				))}
-				{views.map((v) => (
-					<div className="card view" key={v.at}>
-						<div className="card-title">{v.title}</div>
-						<pre>{v.lines.join("\n")}</pre>
-					</div>
-				))}
-				{draft && (
-					<div className="msg assistant">
-						{draft.tools.map((t) => (
-							<div key={t.id} className={`tool ${t.done ? (t.error ? "error" : "done") : "running"}`}>
-								⚙ {t.label}
-							</div>
-						))}
-						{draft.text ? <Markdown text={draft.text} /> : draft.thinking || !draft.tools.length ? <div className="muted thinking">thinking…</div> : null}
-					</div>
+				{draft && (draft.text || !running.size) && (
+					<Turn role="hub" label="Hub" live continued={items.at(-1)?.kind === "hub" && messages.at(-1)?.role !== "user"}>
+						{draft.text ? <Markdown text={draft.text} /> : <div className="muted thinking">thinking…</div>}
+					</Turn>
 				)}
 				<div ref={end} />
 			</div>
@@ -176,48 +212,112 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 						Stop
 					</button>
 				) : (
-					<button onClick={() => void send()}>Send</button>
+					<button className="primary" onClick={() => void send()}>
+						Send
+					</button>
 				)}
 			</div>
 		</div>
 	);
 }
 
-function MessageView({ m, onOpenNode }: { m: HubMessage; onOpenNode: (slug: string) => void }) {
-	if (m.role === "user") {
-		const text = textOf(m.content);
-		return text ? <div className="msg user">{text}</div> : null;
+function ItemView({ it, running, onOpenNode }: { it: Item; running: ReadonlySet<string>; onOpenNode: (slug: string) => void }) {
+	switch (it.kind) {
+		case "user": {
+			const text = textOf(it.m.content);
+			return text ? (
+				<Turn role="user" label="You" at={it.m.timestamp}>
+					<div className="user-text">{text}</div>
+				</Turn>
+			) : null;
+		}
+		case "hub":
+			return <HubTurn ms={it.ms} running={running} />;
+		case "notice": {
+			const n = it.n;
+			return (
+				<Notice level={n.level} title={n.title} at={n.at}>
+					{n.lines ? <pre>{n.lines.join("\n")}</pre> : <span className="pre-wrap">{n.text}</span>}
+				</Notice>
+			);
+		}
+		case "message":
+			return <OtherMessage m={it.m} onOpenNode={onOpenNode} />;
 	}
-	if (m.role === "assistant") {
-		const blocks = Array.isArray(m.content) ? (m.content as ContentBlock[]) : [];
-		const tools = blocks.filter((b) => b.type === "toolCall");
-		const text = textOf(m.content);
-		if (!text && !tools.length && !m.errorMessage) return null;
-		return (
-			<div className="msg assistant">
-				{tools.map((t, i) => (
-					<div key={i} className="tool done">
-						⚙ {describeTool(t.name ?? "tool", t.arguments)}
+}
+
+const toolCalls = (m: HubMessage) => (Array.isArray(m.content) ? (m.content as ContentBlock[]) : []).filter((b) => b.type === "toolCall");
+
+/** One hub turn: per assistant message its tool calls (outcome from pi's tool results, matched by id), then its text. */
+function HubTurn({ ms, running }: { ms: HubMessage[]; running: ReadonlySet<string> }) {
+	const results = new Map(ms.filter((m) => m.role === "toolResult" && m.toolCallId).map((m) => [m.toolCallId!, m]));
+	const shown = ms.filter((m) => m.role === "assistant" && (textOf(m.content) || toolCalls(m).length || m.stopReason === "error"));
+	if (!shown.length) return null;
+	return (
+		<Turn role="hub" label="Hub" at={shown[0]!.timestamp}>
+			{shown.map((m, i) => {
+				const calls = toolCalls(m);
+				const text = textOf(m.content);
+				return (
+					<div className="turn-part" key={i}>
+						{calls.length > 0 && (
+							<ToolRow>
+								{calls.map((c, j) => {
+									const r = c.id ? results.get(c.id) : undefined;
+									const state: ToolState = r ? (r.isError ? "error" : "ok") : c.id && running.has(c.id) ? "running" : "ok";
+									return <ToolChip key={j} label={describeTool(c.name ?? "tool", c.arguments)} state={state} ms={r?.durationMs} />;
+								})}
+							</ToolRow>
+						)}
+						{text && <Markdown text={text} />}
+						{m.stopReason === "error" && <div className="error-bar inline">{m.errorMessage ?? "error"}</div>}
 					</div>
-				))}
-				{text && <Markdown text={text} />}
-				{m.stopReason === "error" && <div className="error-bar">{m.errorMessage ?? "error"}</div>}
-			</div>
-		);
-	}
+				);
+			})}
+		</Turn>
+	);
+}
+
+function OtherMessage({ m, onOpenNode }: { m: HubMessage; onOpenNode: (slug: string) => void }) {
 	if (m.role === "custom" && m.customType === "hub-node-reply") {
 		const slug = String(m.details?.slug ?? "node");
+		const prompt = String(m.details?.prompt ?? "");
 		return (
-			<details className="card node-reply" open>
+			<details className="node-reply" open>
 				<summary>
+					<span className="who">◆ {slug}</span>
 					<button className="link" onClick={() => onOpenNode(slug)}>
-						◆ {slug}
-					</button>{" "}
-					<span className="muted small">{String(m.details?.prompt ?? "").slice(0, 80)}</span>
+						open
+					</button>
+					{prompt && <span className="muted small ellipsis">{prompt.slice(0, 120)}</span>}
 				</summary>
-				<Markdown text={textOf(m.content)} />
+				<div className="node-reply-body">
+					<Markdown text={textOf(m.content)} />
+				</div>
 			</details>
 		);
+	}
+	if (m.role === "compactionSummary" || m.role === "branchSummary") {
+		return (
+			<Notice title="Context" at={m.timestamp}>
+				{m.role === "compactionSummary" ? "The earlier conversation was summarized to free context." : "Summary of another branch of this conversation."}
+			</Notice>
+		);
+	}
+	if (m.role === "bashExecution" && m.command) {
+		return (
+			<Notice title="Shell" at={m.timestamp}>
+				<code>$ {m.command}</code>
+			</Notice>
+		);
+	}
+	if (m.role === "custom" && m.display !== false) {
+		const text = textOf(m.content);
+		return text ? (
+			<Notice title={m.customType} at={m.timestamp}>
+				<span className="pre-wrap">{text}</span>
+			</Notice>
+		) : null;
 	}
 	return null;
 }

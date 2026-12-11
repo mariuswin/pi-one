@@ -9,6 +9,19 @@
 	--warn: #e5a050;
 	--err: #e06c75;
 	--ok: #7cc47c;
+	/* Chat roles (dark theme only; the app has no light theme). */
+	--role-user: #7aa2f7;
+	--role-user-bg: #1e2740;
+	--role-user-line: #2f3d63;
+	--role-hub: #bb9af7;
+	--role-node: #8fcf7c;
+	--role-claude: #e0a46a;
+	--notice-info: #7f8ba3;
+	--code-bg: #111318;
+	--code-fg: #e3c58f;
+	--mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+	/* Comfortable line length for prose. */
+	--measure: 48rem;
 	color-scheme: dark;
 	font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
 	/* UI zoom: every size below is in rem, so this one value scales the whole GUI. */
@@ -47,6 +60,10 @@ button:disabled {
 button.active {
 	border-color: var(--accent);
 	color: var(--accent);
+}
+button.primary {
+	background: color-mix(in srgb, var(--accent) 22%, var(--bg3));
+	border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 button.danger {
 	border-color: var(--err);
@@ -315,40 +332,248 @@ select {
 .chat-log {
 	flex: 1;
 	overflow: auto;
-	padding: 1.1429rem 1.2857rem;
+	padding: 1.4286rem 1.7143rem 1rem;
 	display: flex;
 	flex-direction: column;
-	gap: 0.7143rem;
+	gap: 1.1429rem;
 }
-.msg {
-	max-width: 61.4286rem;
-	line-height: 1.5;
-}
-.msg.user {
-	align-self: flex-end;
-	background: #263252;
-	padding: 0.5714rem 0.8571rem;
-	border-radius: 12px 12px 2px 12px;
-	white-space: pre-wrap;
-	max-width: 70%;
-}
-.msg.assistant {
-	align-self: flex-start;
+
+/* A turn: role label, then content. Colour comes from the role. */
+.turn {
+	--role: var(--role-hub);
+	display: flex;
+	flex-direction: column;
+	gap: 0.2857rem;
+	max-width: var(--measure);
 	width: 100%;
+	line-height: 1.6;
+	font-size: 1.0714rem;
 }
-.tool {
+.turn.continued {
+	margin-top: -0.5714rem;
+}
+.turn-head {
+	display: flex;
+	align-items: baseline;
+	gap: 0.5714rem;
 	font-size: 0.8571rem;
+}
+.turn-head .who {
+	color: var(--role);
+	font-weight: 600;
+	letter-spacing: 0.02em;
+}
+.when {
 	color: var(--muted);
-	padding: 0.1429rem 0;
+	font-size: 0.7857rem;
+	font-variant-numeric: tabular-nums;
 }
-.tool.running {
-	color: var(--warn);
+.turn-body {
+	display: flex;
+	flex-direction: column;
+	gap: 0.4286rem;
+	min-width: 0;
 }
-.tool.error {
-	color: var(--err);
+.turn-hub,
+.turn-node,
+.turn-claude {
+	align-self: flex-start;
+}
+.turn-hub .turn-body,
+.turn-node .turn-body,
+.turn-claude .turn-body {
+	border-left: 2px solid color-mix(in srgb, var(--role) 45%, transparent);
+	padding-left: 0.8571rem;
+}
+.turn-node {
+	--role: var(--role-node);
+}
+.turn-claude {
+	--role: var(--role-claude);
+}
+.turn-user {
+	--role: var(--role-user);
+	align-self: flex-end;
+	align-items: flex-end;
+	max-width: min(80%, var(--measure));
+	width: auto;
+}
+.user-text {
+	background: var(--role-user-bg);
+	border: 1px solid var(--role-user-line);
+	padding: 0.5714rem 0.9286rem;
+	border-radius: 0.8571rem 0.8571rem 0.1429rem 0.8571rem;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.turn-part {
+	display: flex;
+	flex-direction: column;
+	gap: 0.4286rem;
 }
 .thinking {
 	font-style: italic;
+}
+.pulse {
+	width: 0.5rem;
+	height: 0.5rem;
+	border-radius: 50%;
+	background: var(--role);
+	animation: pulse 1.2s ease-in-out infinite;
+	align-self: center;
+}
+@keyframes pulse {
+	50% {
+		opacity: 0.25;
+	}
+}
+
+/* Tool activity: compact chips with the outcome. */
+.tools {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.3571rem;
+}
+.chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3571rem;
+	font-family: var(--mono);
+	font-size: 0.7857rem;
+	line-height: 1.4;
+	padding: 0.1429rem 0.5714rem;
+	border-radius: 999px;
+	background: var(--bg3);
+	border: 1px solid var(--line);
+	color: var(--fg);
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.chip-icon {
+	font-weight: 700;
+}
+.chip.tool-ok .chip-icon {
+	color: var(--ok);
+}
+.chip.tool-running {
+	border-color: color-mix(in srgb, var(--warn) 50%, var(--line));
+}
+.chip.tool-running .chip-icon {
+	color: var(--warn);
+	animation: pulse 1.2s ease-in-out infinite;
+}
+.chip.tool-error {
+	border-color: color-mix(in srgb, var(--err) 55%, var(--line));
+	background: #2c1c21;
+}
+.chip.tool-error .chip-icon {
+	color: var(--err);
+}
+
+/* Replies of nodes to the hub. */
+.node-reply {
+	align-self: flex-start;
+	max-width: var(--measure);
+	width: 100%;
+	background: var(--bg2);
+	border: 1px solid var(--line);
+	border-left: 3px solid var(--role-node);
+	border-radius: 0.5714rem;
+	line-height: 1.6;
+	font-size: 1.0714rem;
+}
+.node-reply summary {
+	display: flex;
+	align-items: baseline;
+	gap: 0.5714rem;
+	cursor: pointer;
+	padding: 0.4286rem 0.8571rem;
+	font-size: 0.8571rem;
+	min-width: 0;
+}
+.node-reply summary .who {
+	color: var(--role-node);
+	font-weight: 600;
+	white-space: nowrap;
+}
+.node-reply[open] summary {
+	border-bottom: 1px solid var(--line);
+}
+.node-reply-body {
+	padding: 0.2857rem 0.8571rem 0.5714rem;
+}
+.ellipsis {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+
+/* Notices: graph changes, command output, warnings. */
+.notice {
+	--level: var(--notice-info);
+	align-self: stretch;
+	max-width: var(--measure);
+	background: color-mix(in srgb, var(--level) 9%, var(--bg));
+	border: 1px solid color-mix(in srgb, var(--level) 30%, transparent);
+	border-left: 3px solid var(--level);
+	border-radius: 0.4286rem;
+	padding: 0.3571rem 0.7143rem;
+	font-size: 0.8929rem;
+	line-height: 1.5;
+	color: color-mix(in srgb, var(--fg) 85%, var(--level));
+}
+.notice-warning {
+	--level: var(--warn);
+}
+.notice-error {
+	--level: var(--err);
+}
+.notice {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: baseline;
+	column-gap: 0.5714rem;
+}
+.notice-main {
+	min-width: 0;
+}
+.notice-icon {
+	display: inline-grid;
+	place-items: center;
+	width: 1.0714rem;
+	height: 1.0714rem;
+	border-radius: 50%;
+	border: 1px solid var(--level);
+	color: var(--level);
+	font-size: 0.6429rem;
+	font-weight: 700;
+	align-self: start;
+	margin-top: 0.1786rem;
+}
+.notice-title {
+	color: var(--level);
+	font-size: 0.7857rem;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+}
+.notice > .when {
+	align-self: start;
+	margin-top: 0.0714rem;
+}
+.notice pre {
+	margin: 0.2857rem 0 0;
+	font-family: var(--mono);
+	font-size: 0.8214rem;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	color: var(--fg);
+}
+.notice code {
+	font-family: var(--mono);
 }
 .composer {
 	display: flex;
@@ -371,6 +596,10 @@ select {
 	margin: 0.2857rem 1.2857rem;
 	white-space: pre-wrap;
 }
+.error-bar.inline {
+	margin: 0;
+	font-size: 0.8929rem;
+}
 .card {
 	background: var(--bg2);
 	border: 1px solid var(--line);
@@ -391,33 +620,133 @@ select {
 	cursor: pointer;
 }
 
-/* markdown */
-.md p {
-	margin: 0.4em 0;
+/* markdown (chat) */
+.md {
+	overflow-wrap: anywhere;
+	min-width: 0;
 }
-.md pre {
-	background: var(--bg2);
-	padding: 0.7143rem;
-	border-radius: 6px;
-	overflow: auto;
+.md > :first-child {
+	margin-top: 0;
+}
+.md > :last-child {
+	margin-bottom: 0;
+}
+.md p {
+	margin: 0.5em 0;
+}
+.md h1,
+.md h2,
+.md h3,
+.md h4 {
+	line-height: 1.3;
+	margin: 1em 0 0.4em;
+	color: #e8edf5;
+}
+.md h1 {
+	font-size: 1.35em;
+}
+.md h2 {
+	font-size: 1.2em;
+}
+.md h3 {
+	font-size: 1.08em;
+}
+.md h4 {
+	font-size: 1em;
+}
+.md ul,
+.md ol {
+	margin: 0.4em 0;
+	padding-left: 1.5em;
+}
+.md li {
+	margin: 0.15em 0;
+}
+.md li::marker {
+	color: var(--muted);
+}
+.md blockquote {
+	margin: 0.6em 0;
+	padding: 0.1em 0.9em;
+	border-left: 3px solid var(--line);
+	color: #b9c1cf;
+}
+.md hr {
+	border: none;
+	border-top: 1px solid var(--line);
+	margin: 1em 0;
 }
 .md code {
-	font-family: "JetBrains Mono", ui-monospace, monospace;
-	font-size: 0.8929rem;
+	font-family: var(--mono);
+	font-size: 0.88em;
+}
+.md :not(pre) > code {
+	background: var(--bg3);
+	color: var(--code-fg);
+	padding: 0.1em 0.35em;
+	border-radius: 0.2857rem;
+	border: 1px solid var(--line);
+}
+.md pre {
+	background: var(--code-bg);
+	border: 1px solid var(--line);
+	padding: 0.7143rem 0.8571rem;
+	border-radius: 0.4286rem;
+	overflow: auto;
+	line-height: 1.45;
+	margin: 0.6em 0;
+	position: relative;
+}
+.md pre[data-lang]::before {
+	content: attr(data-lang);
+	position: absolute;
+	top: 0.2857rem;
+	right: 0.5714rem;
+	font-family: var(--mono);
+	font-size: 0.7143rem;
+	color: var(--muted);
+	text-transform: lowercase;
+}
+.md pre code {
+	color: #d6dce6;
+	overflow-wrap: normal;
+}
+.md-table {
+	overflow-x: auto;
+	margin: 0.6em 0;
+	max-width: 100%;
 }
 .md table {
 	border-collapse: collapse;
+	font-size: 0.95em;
+	line-height: 1.45;
 }
 .md td,
 .md th {
 	border: 1px solid var(--line);
-	padding: 0.2857rem 0.5714rem;
+	padding: 0.3em 0.65em;
+	text-align: left;
+	vertical-align: top;
+	overflow-wrap: normal;
+}
+.md th {
+	background: var(--bg3);
+	font-weight: 600;
+}
+.md tr:nth-child(even) td {
+	background: color-mix(in srgb, var(--bg2) 60%, transparent);
 }
 .md img {
 	max-width: 100%;
+	border-radius: 0.2857rem;
 }
 .md a {
 	color: var(--accent);
+	text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
+	text-underline-offset: 0.15em;
+}
+.md input[type="checkbox"] {
+	margin: 0 0.4em 0 0;
 }
 .mermaid svg {
 	max-width: 100%;
@@ -611,9 +940,10 @@ select {
 	gap: 0.5714rem;
 }
 .toasts {
+	/* Top right, clear of the composer; the hub chat also keeps them as notices. */
 	position: fixed;
 	right: 1.1429rem;
-	bottom: 1.1429rem;
+	top: 3.4286rem;
 	display: flex;
 	flex-direction: column;
 	gap: 0.5714rem;

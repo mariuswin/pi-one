@@ -142,6 +142,8 @@ export const api = {
 export interface ContentBlock {
 	type: string;
 	text?: string;
+	/** Tool call id (type "toolCall"). */
+	id?: string;
 	name?: string;
 	arguments?: Record<string, unknown>;
 }
@@ -156,6 +158,12 @@ export interface HubMessage {
 	timestamp?: number;
 	stopReason?: string;
 	errorMessage?: string;
+	/** role "toolResult": which call it answers and whether it failed (its output is not shown). */
+	toolCallId?: string;
+	isError?: boolean;
+	durationMs?: number;
+	/** role "bashExecution": the user's ! command. */
+	command?: string;
 }
 
 // ------------------------------------------------------------------ live events
