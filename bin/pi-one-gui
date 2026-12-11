@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Starts the pi-one desktop window from a checkout. Builds the web GUI and the window on first use.
+# The window starts hubd (and with it the hub as `pi --mode rpc`); closing the window stops both.
+set -euo pipefail
+dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$dir"
+exec nix develop "$dir#gui" -c bash -c '
+  set -e
+  [ -f gui/dist/index.html ] || npm run gui:build
+  [ -x gui/src-tauri/target/release/pi-one-gui ] || npm run app:build
+  export PI_ONE_DIR="$PWD"
+  export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+  exec gui/src-tauri/target/release/pi-one-gui
+'

@@ -1,0 +1,16 @@
+[package]
+name = "pi-one-gui"
+version = "0.1.0"
+description = "Desktop window for pi-one: starts hubd and shows its GUI"
+edition = "2021"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", features = [] }
+
+[dependencies]
+tauri = { version = "=2.13.0", features = [] }
+
+[profile.release]
+strip = true
+lto = "thin"

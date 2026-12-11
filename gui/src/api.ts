@@ -1,0 +1,208 @@
+/** Talks to hubd: REST for state and actions, one WebSocket for live events. */
+
+export interface GraphNode {
+	id: string;
+	slug: string;
+	title: string;
+	kind: string;
+	status: "active" | "dormant" | "archived";
+	private: boolean;
+	parent: string | null;
+	l0: string | null;
+	cwd: string | null;
+	tokens: number;
+	lastActive: string | null;
+	mergedInto: string | null;
+	vault: boolean;
+	piSessions: number;
+	claudeSessions: number;
+}
+
+export interface Graph {
+	nodes: GraphNode[];
+	edges: { from_id: string; to_id: string; type: string }[];
+}
+
+export interface TranscriptLine {
+	role: "user" | "assistant";
+	text: string;
+	at?: string;
+}
+
+export interface SessionRef {
+	path: string;
+	tool: "pi" | "claude";
+	title: string | null;
+	updated: string | null;
+	messages: number;
+	live: boolean;
+}
+
+export interface Change {
+	id: string;
+	at: string;
+	text: string;
+	undone: boolean;
+	action?: string;
+	auto?: boolean;
+}
+
+export interface NodeDetail {
+	id: string;
+	slug: string;
+	title: string;
+	kind: string;
+	status: string;
+	private: boolean;
+	cwd: string | null;
+	filesRoot: string | null;
+	l0: string | null;
+	l1: string | null;
+	brief: string | null;
+	tokens: number;
+	lastActive: string | null;
+	mergedInto: string | null;
+	parent: string | null;
+	children: string[];
+	transcript: TranscriptLine[];
+	sessions: SessionRef[];
+	changes: Change[];
+}
+
+export interface UiRequest {
+	type: "extension_ui_request";
+	id: string;
+	method: "select" | "confirm" | "input" | "editor" | "notify";
+	title?: string;
+	message?: string;
+	options?: string[];
+	placeholder?: string;
+	prefill?: string;
+	notifyType?: "info" | "warning" | "error";
+}
+
+export type GuiEvent =
+	| { type: "stream"; target: "node" | "claude"; slug: string; text: string; tool?: string }
+	| { type: "done"; target: "node" | "claude"; slug: string; error?: string; text?: string }
+	| { type: "view"; title: string; lines: string[]; level?: string };
+
+export type ServerMessage =
+	| { type: "pi"; record: { type: string; [k: string]: unknown } }
+	| { type: "ui"; request: UiRequest }
+	| { type: "gui"; event: GuiEvent }
+	| { type: "graph" }
+	| { type: "pi_exit"; code: number | null; stderr: string }
+	| { type: "connection"; open: boolean };
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+	const res = await fetch(path, {
+		method,
+		credentials: "same-origin",
+		headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+		body: body !== undefined ? JSON.stringify(body) : undefined,
+	});
+	const text = await res.text();
+	const data = text ? (JSON.parse(text) as T & { error?: string }) : ({} as T & { error?: string });
+	if (!res.ok) throw new ApiError(res.status, data.error ?? text ?? res.statusText);
+	return data;
+}
+
+export class ApiError extends Error {
+	constructor(
+		readonly status: number,
+		message: string,
+	) {
+		super(message);
+	}
+}
+
+const q = (s: string) => encodeURIComponent(s);
+
+export const api = {
+	state: () => call<{ pi: { running: boolean; error: string | null }; hubLock: { pid: number; owner: string } | null; dialogs: UiRequest[] }>("GET", "/api/state"),
+	graph: () => call<Graph>("GET", "/api/graph"),
+	node: (slug: string) => call<NodeDetail>("GET", `/api/node?slug=${q(slug)}`),
+	nodeFiles: (slug: string) => call<{ root: string | null; files: { path: string; rel: string; mtime: string; size: number }[] }>("GET", `/api/node/files?slug=${q(slug)}`),
+	transcript: (path: string) => call<{ tool: string; sessionId: string | null; lines: TranscriptLine[] }>("GET", `/api/transcript?path=${q(path)}`),
+	changes: () => call<Change[]>("GET", "/api/changes"),
+	readFile: (path: string) => call<{ path: string; content: string; mtime: string }>("GET", `/api/file?path=${q(path)}`),
+	writeFile: (path: string, content: string, mtime?: string) => call<{ path: string; mtime: string }>("PUT", `/api/file?path=${q(path)}`, { content, mtime }),
+	assetUrl: (path: string) => `/api/asset?path=${q(path)}`,
+	hubMessages: () => call<{ messages: HubMessage[] }>("GET", "/api/hub/messages"),
+	hubState: () => call<{ model?: { provider: string; id: string; name?: string }; isStreaming?: boolean }>("GET", "/api/hub/state"),
+	prompt: (text: string, behavior?: "steer" | "followUp") => call<unknown>("POST", "/api/hub/prompt", { text, behavior }),
+	abort: () => call<unknown>("POST", "/api/hub/abort"),
+	command: (text: string) => call<unknown>("POST", "/api/command", { text }),
+	uiResponse: (id: string, answer: { value?: string; confirmed?: boolean; cancelled?: boolean }) => call<unknown>("POST", "/api/ui-response", { id, ...answer }),
+	restartPi: () => call<unknown>("POST", "/api/pi/restart"),
+};
+
+export interface ContentBlock {
+	type: string;
+	text?: string;
+	name?: string;
+	arguments?: Record<string, unknown>;
+}
+
+export interface HubMessage {
+	role: "user" | "assistant" | "toolResult" | "custom" | string;
+	content?: string | ContentBlock[];
+	customType?: string;
+	details?: Record<string, unknown>;
+	display?: boolean;
+	toolName?: string;
+	timestamp?: number;
+	stopReason?: string;
+	errorMessage?: string;
+}
+
+// ------------------------------------------------------------------ live events
+
+type Listener = (m: ServerMessage) => void;
+const listeners = new Set<Listener>();
+let socket: WebSocket | undefined;
+
+export function onServer(fn: Listener): () => void {
+	listeners.add(fn);
+	return () => listeners.delete(fn);
+}
+
+const emit = (m: ServerMessage) => {
+	for (const l of listeners) l(m);
+};
+
+export function connect(): void {
+	// Idempotent (React StrictMode runs effects twice in development).
+	if (socket && socket.readyState <= WebSocket.OPEN) return;
+	const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+	socket = ws;
+	ws.onopen = () => emit({ type: "connection", open: true });
+	ws.onmessage = (e) => {
+		try {
+			emit(JSON.parse(String(e.data)) as ServerMessage);
+		} catch {
+			// ignore malformed
+		}
+	};
+	ws.onclose = () => {
+		if (socket !== ws) return;
+		emit({ type: "connection", open: false });
+		setTimeout(connect, 1500);
+	};
+}
+
+export function textOf(content: HubMessage["content"]): string {
+	if (typeof content === "string") return content;
+	return (content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("");
+}
+
+/** Absolute path of `rel` relative to the folder of `file`. */
+export function resolvePath(file: string, rel: string): string {
+	if (rel.startsWith("/")) return rel;
+	const parts = file.split("/").slice(0, -1);
+	for (const seg of decodeURIComponent(rel).split("/")) {
+		if (seg === "..") parts.pop();
+		else if (seg && seg !== ".") parts.push(seg);
+	}
+	return parts.join("/") || "/";
+}
