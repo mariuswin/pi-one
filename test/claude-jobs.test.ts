@@ -6,6 +6,8 @@ import type { ClaudeRunOptions, ClaudeRunResult } from "../core/claude/code.ts";
 import { type ClaudeJob, describeTool, type InboxState, ResultInbox, resultMessage } from "../core/claude/jobs.ts";
 import { buildHubMap, CLAUDE_RESULT_TYPE, trimHubContext } from "../core/hub-context.ts";
 import { Hub } from "../core/hub.ts";
+import { streamJobs } from "../extension/gui.ts";
+import { HubState } from "../extension/state.ts";
 import { fauxRuntime, tempLayout, writeModels } from "./helpers.ts";
 
 /** A stand-in for Claude Code that runs until the test finishes it (or it is aborted). */
@@ -292,6 +294,36 @@ describe("ResultInbox", () => {
 		await new Promise((r) => setTimeout(r, 30));
 		expect(sent).toEqual([["cc-5", true, false]]);
 		inbox.dispose();
+	});
+});
+
+describe("job prompts for the GUI", () => {
+	it("snapshots carry the whole prompt when the brief cuts it; info() and the GUI stream stay lean", async () => {
+		const { hub, run, fake } = await setup();
+		const long = `First line of a long brief\n${"x".repeat(400)}\nlast line`;
+		await run("claude_code", { node: "repo", prompt: long });
+		await run("claude_code", { node: "repo", prompt: "short" });
+		const [a, b] = hub.claude.snapshot();
+		expect(a).toMatchObject({ id: "cc-1", brief: "First line of a long brief", prompt: long });
+		expect(b!.prompt).toBeUndefined();
+		// Tool results and hub messages use info(): no second copy of the prompt there.
+		expect(hub.claude.info(hub.claude.get("cc-1")!).prompt).toBeUndefined();
+
+		// The stream to the GUI sends each prompt once, not with every progress list.
+		const lists: { id: string; prompt?: string }[][] = [];
+		const st = new HubState({} as never);
+		st.hub = hub;
+		st.ctx = { hasUI: true, mode: "rpc", ui: { setWidget: (_k: string, l: string[]) => lists.push(JSON.parse(l[0]!).jobs) } } as never;
+		const stop = streamJobs(st);
+		hub.claude.events.emit("changed");
+		await new Promise((r) => setTimeout(r, 200));
+		hub.claude.events.emit("changed");
+		await new Promise((r) => setTimeout(r, 200));
+		stop();
+		expect(lists).toHaveLength(2);
+		expect(lists[0]!.find((j) => j.id === "cc-1")?.prompt).toBe(long);
+		expect(lists[1]!.find((j) => j.id === "cc-1")?.prompt).toBeUndefined();
+		for (const c of fake.calls) c.finish();
 	});
 });
 

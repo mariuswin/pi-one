@@ -217,6 +217,24 @@ describe("hubd http", () => {
 		expect(JSON.parse(first)).toEqual({ type: "gui", event: { type: "jobs", jobs: [{ id: "cc-1", state: "done", lastEventAt: 5, activity: "running npm test" }], at: 7 } });
 	});
 
+	it("replays full job prompts that the stream sent only once", async () => {
+		const { port, fakePi } = await start();
+		const line = (jobs: object[]) => ({ type: "extension_ui_request", id: "w", method: "setWidget", widgetKey: "pi-one-gui", widgetLines: [JSON.stringify({ type: "jobs", jobs, at: 7 })] });
+		fakePi.emit("record", line([{ id: "cc-1", state: "running", brief: "Long", prompt: "Long\nbrief" }, { id: "cc-0", state: "done", brief: "Gone", prompt: "Gone\nnow" }]));
+		fakePi.emit("record", line([{ id: "cc-1", state: "done", brief: "Long" }, { id: "cc-2", state: "queued", brief: "short" }]));
+		const { WebSocket } = await import("ws");
+		const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { authorization: "Bearer t0k3n", origin: `http://127.0.0.1:${port}` } });
+		const first = await new Promise<string>((resolve, reject) => {
+			ws.once("message", (d) => resolve(String(d)));
+			ws.once("error", reject);
+		});
+		ws.close();
+		expect(JSON.parse(first).event.jobs).toEqual([
+			{ id: "cc-1", state: "done", brief: "Long", prompt: "Long\nbrief" },
+			{ id: "cc-2", state: "queued", brief: "short" },
+		]);
+	});
+
 	it("stores the GUI zoom in the hub folder, clamped", async () => {
 		const { call } = await start();
 		expect(await (await call("/api/settings")).json()).toEqual({ zoom: 1 });

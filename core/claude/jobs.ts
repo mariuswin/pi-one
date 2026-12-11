@@ -54,7 +54,13 @@ export interface JobInfo {
 	position: number;
 	/** Ids of the jobs before it in its lane. */
 	after: string[];
+	/** First line of the prompt, at most 160 characters: for compact one-line displays. */
 	brief: string;
+	/**
+	 * The whole prompt, only when it is longer than `brief`, and only in `snapshot()` (not in `info()`,
+	 * which goes into tool results and hub messages). The GUI stream sends it once per job (extension/gui.ts).
+	 */
+	prompt?: string;
 	permissionMode: ClaudePermissionMode;
 	createdAt: number;
 	startedAt?: number;
@@ -223,7 +229,10 @@ export class ClaudeJobs {
 
 	/** Active jobs plus the most recent finished ones, for UIs. */
 	snapshot(): JobInfo[] {
-		return [...this.active(), ...this.finished].map((j) => this.info(j));
+		return [...this.active(), ...this.finished].map((j) => {
+			const info = this.info(j);
+			return j.prompt === info.brief ? info : { ...info, prompt: j.prompt };
+		});
 	}
 
 	info(j: ClaudeJob): JobInfo {

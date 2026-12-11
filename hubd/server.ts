@@ -236,6 +236,8 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 	const dialogs = new Map<string, PiRecord>();
 	/** The latest Claude Code job list, re-sent to clients that connect later. */
 	let jobs: ClientMessage | undefined;
+	/** Full job prompts by job id: the stream sends each once, the replayed list carries them all. */
+	let prompts = new Map<string, string>();
 	const broadcast = (m: ClientMessage) => {
 		const s = JSON.stringify(m);
 		for (const c of clients) if (c.readyState === WebSocket.OPEN) c.send(s);
@@ -441,12 +443,22 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 			if (rec.type === "extension_ui_request" && DIALOGS.has(String(rec.method))) dialogs.set(String(rec.id), rec);
 			const m = toClient(rec);
 			// The newest Claude Code job list, for pages that connect later.
-			if (m?.type === "gui" && m.event.type === "jobs") jobs = m;
+			if (m?.type === "gui" && m.event.type === "jobs") {
+				const list = (Array.isArray(m.event.jobs) ? m.event.jobs : []) as { id: string; prompt?: string }[];
+				const known = prompts;
+				prompts = new Map();
+				for (const j of list) {
+					const p = j.prompt ?? known.get(j.id);
+					if (p !== undefined) prompts.set(j.id, p);
+				}
+				jobs = { ...m, event: { ...m.event, jobs: list.map((j) => (prompts.has(j.id) ? { ...j, prompt: prompts.get(j.id) } : j)) } };
+			}
 			if (m) broadcast(m);
 		});
 		pi.on("exit", ({ code, stderr }) => {
 			dialogs.clear();
 			jobs = undefined;
+			prompts = new Map();
 			broadcast({ type: "pi_exit", code, stderr: stderr.slice(-4000) });
 		});
 	};

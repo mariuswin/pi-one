@@ -127,9 +127,18 @@ export function streamJobs(st: HubState): () => void {
 	const hub = st.hub;
 	if (!hub) return () => {};
 	let timer: NodeJS.Timeout | undefined;
+	/** Jobs whose full prompt this stream already sent: later lists leave it out (they come every 150 ms while a job runs). */
+	let sent = new Set<string>();
 	const flush = () => {
 		timer = undefined;
-		emitGui(st.ctx, { type: "jobs", jobs: hub.claude.snapshot(), at: Date.now() });
+		const list = hub.claude.snapshot();
+		const jobs = list.map((j) => {
+			if (j.prompt === undefined || !sent.has(j.id)) return j;
+			const { prompt: _, ...rest } = j;
+			return rest;
+		});
+		sent = new Set(list.filter((j) => j.prompt !== undefined).map((j) => j.id));
+		emitGui(st.ctx, { type: "jobs", jobs, at: Date.now() });
 	};
 	const changed = () => {
 		timer ??= setTimeout(flush, 150);

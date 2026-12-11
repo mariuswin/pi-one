@@ -275,14 +275,14 @@ function ClaudePanel({ node, reload, onOpenNode }: { node: NodeDetail; reload: (
 	);
 }
 
-/** A job in the transcript: its brief (as a prompt), then its live activity or its place in the queue. */
+/** A job in the transcript: its whole prompt, then its live activity or its place in the queue. */
 function JobTurns({ job, jobs }: { job: JobInfo; jobs: JobInfo[] }) {
 	// What it did so far, below what it does now (the newest line is the strip's "now").
 	const lines = job.progress ? job.progress.split("\n").slice(-5) : [];
 	return (
 		<>
 			<Turn role="user" label="Prompt">
-				<div className="user-text">{job.brief}</div>
+				<div className="user-text">{job.prompt ?? job.brief}</div>
 			</Turn>
 			<Turn role="claude" label="Claude Code" live={job.state === "running"}>
 				<LiveStrip job={job} jobs={jobs} />

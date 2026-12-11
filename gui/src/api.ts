@@ -116,7 +116,10 @@ export interface JobInfo {
 	lane: string;
 	position: number;
 	after: string[];
+	/** First line of the prompt, at most 160 characters (compact displays). */
 	brief: string;
+	/** The whole prompt when it is longer than `brief`. Sent once per job; gui/src/jobs.ts keeps it. */
+	prompt?: string;
 	permissionMode: string;
 	createdAt: number;
 	startedAt?: number;

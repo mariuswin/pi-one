@@ -17,7 +17,9 @@ function attach() {
 	onServer((m) => {
 		if (m.type === "pi_exit") jobs = [];
 		else if (m.type === "gui" && m.event.type === "jobs") {
-			jobs = m.event.jobs;
+			// The full prompt comes with a job's first list only; later lists inherit it from here.
+			const known = new Map(jobs.map((j) => [j.id, j.prompt]));
+			jobs = m.event.jobs.map((j) => (j.prompt !== undefined || known.get(j.id) === undefined ? j : { ...j, prompt: known.get(j.id) }));
 			if (m.event.at) skew = Math.min(skew ?? Infinity, Date.now() - m.event.at);
 		} else return;
 		for (const s of subs) s(jobs);
