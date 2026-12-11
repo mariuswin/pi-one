@@ -1,0 +1,97 @@
+import type { GraphStore } from "./graph/store.ts";
+import type { NodeRow, VaultRow } from "./graph/types.ts";
+import type { ReadyTaskInfo } from "./hub.ts";
+
+export const NODE_REPLY_TYPE = "hub-node-reply";
+
+/** Indented tree of nodes with their L0 lines. */
+export function renderTree(graph: GraphStore, opts: { includeArchived?: boolean; focusId?: string } = {}): string[] {
+	const lines: string[] = [];
+	const walk = (parentId: string | null, depth: number) => {
+		for (const n of graph.children(parentId)) {
+			if (n.status === "archived" && !opts.includeArchived) continue;
+			const mark = n.id === opts.focusId ? "▶ " : "- ";
+			const status = n.status === "active" ? "" : ` (${n.status})`;
+			const l0 = n.summary_l0 ? ` — ${n.summary_l0}` : "";
+			lines.push(`${"  ".repeat(depth)}${mark}${n.slug} [${n.kind}]${status}: ${n.title}${l0}`);
+			walk(n.id, depth + 1);
+		}
+	};
+	walk(null, 0);
+	return lines;
+}
+
+export interface HubMapInput {
+	graph: GraphStore;
+	focus?: NodeRow;
+	ready: ReadyTaskInfo[];
+	vaults: VaultRow[];
+	tasksNote?: string;
+}
+
+/** The hub's system-prompt section: map of all active nodes (L0), focus, ready tasks, vaults. */
+export function buildHubMap({ graph, focus, ready, vaults, tasksNote }: HubMapInput): string {
+	const tree = renderTree(graph, { focusId: focus?.id });
+	const out: string[] = [
+		"You are the hub of a graph of work sessions (nodes). Each node is its own pi session with its own context:",
+		"coding repos, planning, notes vaults, life areas. You see only this map, not the nodes' conversations.",
+		"Answer overview questions yourself. When the user wants to work on something that belongs to a node,",
+		"suggest `/focus <slug>` (or `/node <title> --kind <kind>` if no node fits). Do not pretend to have done work inside a node.",
+		"",
+		"## Nodes",
+		...(tree.length ? tree : ["(no nodes yet)"]),
+		"",
+		`## Focus\n${focus ? `${focus.slug} (${focus.kind})` : "none (you, the hub, are answering)"}`,
+		"",
+		"## Ready tasks",
+		...(ready.length ? ready.slice(0, 30).map((t) => `- ${t.id} ${t.title}${t.owner ? ` @${t.owner}` : ""}${t.due ? ` due ${t.due}` : ""}`) : [tasksNote ?? "(none)"]),
+		...(ready.length > 30 ? [`… and ${ready.length - 30} more (/ready)`] : []),
+		"",
+		"## Vaults",
+		...(vaults.length
+			? vaults.map((v) => {
+					const n = graph.getNode(v.node_id);
+					return `- ${n?.slug ?? v.node_id}: ${v.path} (${v.kind}${v.is_default ? ", default" : ""})`;
+				})
+			: ["(none yet; /vault scan <dir> or /vault new <dir>)"]),
+	];
+	return out.join("\n");
+}
+
+interface MsgLike {
+	role: string;
+	customType?: string;
+	content?: unknown;
+}
+
+function shorten(text: string, max: number): string {
+	return text.length <= max ? text : `${text.slice(0, max)}… [shortened; full reply lives in the node]`;
+}
+
+/**
+ * Keeps the hub's model context small: only the last `keepTurns` user turns, and node replies shortened.
+ * A "turn" starts at a user message or a node reply. Returns the input array unchanged when nothing changes.
+ */
+export function trimHubContext<M extends MsgLike>(messages: M[], keepTurns = 6, replyChars = 600): M[] {
+	let starts = 0;
+	let cut = 0;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const m = messages[i]!;
+		if (m.role === "user" || (m.role === "custom" && m.customType === NODE_REPLY_TYPE)) {
+			starts++;
+			if (starts === keepTurns) {
+				cut = i;
+				break;
+			}
+		}
+	}
+	let changed = cut > 0;
+	const kept = messages.slice(cut).map((m) => {
+		if (m.role === "custom" && m.customType === NODE_REPLY_TYPE && typeof m.content === "string" && m.content.length > replyChars) {
+			changed = true;
+			return { ...m, content: shorten(m.content, replyChars) };
+		}
+		return m;
+	});
+	return changed ? kept : messages;
+}

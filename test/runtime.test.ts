@@ -133,3 +133,35 @@ describe("NodeRuntime", () => {
 		expect(runtime.busy).toBe(false);
 	});
 });
+
+describe("NodeRuntime abort text", () => {
+	it("does not repeat the previous answer after an aborted turn", async () => {
+		const { faux, graph, runtime, l } = await setup();
+		const n = graph.createNode({ kind: "general", title: "A", cwd: l.work });
+		faux.setResponses([
+			fauxAssistantMessage("first"),
+			async (_c, opts) => {
+				await new Promise((r) => setTimeout(r, 300));
+				return opts?.signal?.aborted ? fauxAssistantMessage("", { stopReason: "aborted" }) : fauxAssistantMessage("late");
+			},
+		]);
+		await runtime.prompt(n.id, "one");
+		const p = runtime.prompt(n.id, "two");
+		await new Promise((r) => setTimeout(r, 80));
+		await runtime.abort();
+		const r = await p;
+		expect(r.aborted).toBe(true);
+		expect(r.text).toBe("");
+		await runtime.disposeAll();
+	});
+});
+
+describe("summaries", () => {
+	it("parses summary JSON and renders transcripts", async () => {
+		const { parseSummary, transcriptText } = await import("../core/runtime/summaries.ts");
+		expect(parseSummary('noise {"l0": "A.", "l1": "B."} tail')).toEqual({ l0: "A.", l1: "B." });
+		expect(parseSummary("no json")).toBeUndefined();
+		const t = transcriptText([{ role: "user", content: "hi", timestamp: 0 }] as never, 100);
+		expect(t).toBe("USER: hi");
+	});
+});

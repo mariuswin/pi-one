@@ -232,8 +232,16 @@ export class NodeRuntime {
 				| undefined;
 			if (last?.stopReason === "aborted") aborted = true;
 			if (last?.stopReason === "error" && !error) error = last.errorMessage ?? "model error";
-			text_ = session.getLastAssistantText() ?? "";
-			if (session.messages.length === before) text_ = "";
+			// Only text produced in this turn: an aborted turn must not repeat the previous answer.
+			text_ = session.messages
+				.slice(before)
+				.filter((m) => m.role === "assistant")
+				.map((m) => ((m as { content: { type: string; text?: string }[] }).content ?? [])
+					.filter((c) => c.type === "text")
+					.map((c) => c.text ?? "")
+					.join(""))
+				.filter((t) => t.trim())
+				.at(-1) ?? "";
 			const usage = session.getContextUsage();
 			this.opts.graph.touch(nodeId, usage?.tokens ?? undefined);
 			entry.lastUsed = Date.now();
@@ -256,6 +264,14 @@ export class NodeRuntime {
 			unsubscribe?.();
 			this.active = undefined;
 		}
+	}
+
+	/** Queues a steering message into the running node turn. */
+	async steer(text: string): Promise<boolean> {
+		const s = this.active?.session;
+		if (!s) return false;
+		await s.steer(text);
+		return true;
 	}
 
 	/** Aborts the running node turn, if any. */

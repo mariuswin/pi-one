@@ -1,0 +1,84 @@
+import type { Api, AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import type { NodeRow } from "../graph/types.ts";
+
+export interface Completer {
+	completeSimple(model: Model<Api>, context: Context, options?: { signal?: AbortSignal }): Promise<AssistantMessage>;
+}
+
+export interface Summary {
+	l0: string;
+	l1: string;
+}
+
+const SYSTEM = `You write summaries of a work session for an index of many sessions.
+Reply with JSON only: {"l0": "...", "l1": "..."}.
+l0: one sentence (max 25 words) saying what this session is about and its current state.
+l1: about 150 tokens: goal, current state, key decisions, open next steps. No secrets, no credentials.`;
+
+/** Renders the session as compact plain text, newest content kept when it is too long. */
+export function transcriptText(messages: AgentSession["messages"], maxChars = 24_000): string {
+	const parts: string[] = [];
+	for (const m of messages) {
+		const msg = m as { role: string; content?: unknown; toolName?: string };
+		if (msg.role === "user" || msg.role === "assistant") {
+			const content = msg.content;
+			const text = typeof content === "string"
+				? content
+				: Array.isArray(content)
+					? content
+							.map((c: { type: string; text?: string; name?: string }) =>
+								c.type === "text" ? c.text : c.type === "toolCall" ? `[tool ${c.name}]` : "")
+							.filter(Boolean)
+							.join("\n")
+					: "";
+			if (text.trim()) parts.push(`${msg.role.toUpperCase()}: ${text.trim()}`);
+		} else if (msg.role === "toolResult") {
+			parts.push(`[result of ${msg.toolName ?? "tool"}]`);
+		}
+	}
+	const all = parts.join("\n\n");
+	return all.length > maxChars ? `…${all.slice(-maxChars)}` : all;
+}
+
+export function parseSummary(text: string): Summary | undefined {
+	const m = /\{[\s\S]*\}/.exec(text);
+	if (!m) return undefined;
+	try {
+		const j = JSON.parse(m[0]) as { l0?: unknown; l1?: unknown };
+		if (typeof j.l0 === "string" && typeof j.l1 === "string" && j.l0.trim()) return { l0: j.l0.trim(), l1: j.l1.trim() };
+	} catch {
+		return undefined;
+	}
+	return undefined;
+}
+
+export async function summarizeNode(
+	completer: Completer,
+	model: Model<Api>,
+	node: NodeRow,
+	messages: AgentSession["messages"],
+	signal?: AbortSignal,
+): Promise<Summary> {
+	const transcript = transcriptText(messages);
+	if (!transcript) return { l0: `${node.title}: no conversation yet.`, l1: "" };
+	const res = await completer.completeSimple(
+		model,
+		{
+			systemPrompt: SYSTEM,
+			messages: [
+				{
+					role: "user",
+					content: `Session "${node.title}" (kind ${node.kind}).\n\n<transcript>\n${transcript}\n</transcript>`,
+					timestamp: Date.now(),
+				},
+			],
+		},
+		{ signal },
+	);
+	if (res.stopReason === "error") throw new Error(res.errorMessage ?? "summary model failed");
+	const text = res.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+	const s = parseSummary(text);
+	if (!s) throw new Error("summary model did not return the expected JSON");
+	return s;
+}

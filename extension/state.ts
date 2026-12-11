@@ -1,0 +1,73 @@
+import { realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { Hub } from "../core/hub.ts";
+import type { NodeRow } from "../core/graph/types.ts";
+import { logEvent } from "../core/log.ts";
+
+export const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const PACKAGE_REAL = safeReal(PACKAGE_ROOT);
+
+function safeReal(p: string): string {
+	try {
+		return realpathSync(p);
+	} catch {
+		return p;
+	}
+}
+
+/** True for any extension file that belongs to this package. */
+export function isHubExtension(path: string): boolean {
+	const real = safeReal(path);
+	return real.startsWith(`${PACKAGE_REAL}/`) || path.startsWith(`${PACKAGE_ROOT}/`);
+}
+
+export const FOCUS_ENTRY = "pi-one-focus";
+
+/** Per-extension-instance state. One instance per pi session runtime. */
+export class HubState {
+	mode: "off" | "hub" | "node" = "off";
+	hub: Hub | undefined;
+	/** In node mode: the node this session belongs to. */
+	self: NodeRow | undefined;
+	focusId: string | undefined;
+	ctx: ExtensionContext | undefined;
+	/** Nodes with turns since their last summary (auto-summarize on focus change). */
+	readonly dirty = new Set<string>();
+	timers: NodeJS.Timeout[] = [];
+
+	constructor(readonly pi: ExtensionAPI) {}
+
+	open(ctx: ExtensionContext, withRuntime: boolean): Hub {
+		this.ctx = ctx;
+		this.hub = new Hub({
+			withRuntime,
+			isHubExtension,
+			modelRuntime: () => ModelRuntime.create(),
+			fallbackModel: () => this.ctx?.model,
+		});
+		return this.hub;
+	}
+
+	get focus(): NodeRow | undefined {
+		return this.focusId ? this.hub?.graph.getNode(this.focusId) : undefined;
+	}
+
+	setFocus(node: NodeRow | undefined, source: string): void {
+		const from = this.focus?.slug ?? null;
+		this.focusId = node?.id;
+		this.pi.appendEntry(FOCUS_ENTRY, { nodeId: node?.id ?? null, slug: node?.slug ?? null });
+		logEvent("routing", { action: "focus", from, to: node?.slug ?? null, source });
+	}
+
+	async close(): Promise<void> {
+		for (const t of this.timers) clearInterval(t);
+		this.timers = [];
+		const h = this.hub;
+		this.hub = undefined;
+		this.mode = "off";
+		await h?.dispose();
+	}
+}

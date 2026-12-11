@@ -1,0 +1,424 @@
+/**
+ * pi-one hub extension. Thin layer over core/: commands, routing, widget, rendering.
+ *
+ * Modes:
+ * - hub:  a normal pi session. Input goes to the focused node, or to the hub model when nothing is focused.
+ * - node: this pi session is a node's own session (opened with /open or `pi -r`). Only shared tools and /hub.
+ * - off:  disabled with --no-hub.
+ */
+import { existsSync } from "node:fs";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { GraphError } from "../core/graph/store.ts";
+import type { NodeRow } from "../core/graph/types.ts";
+import { buildHubMap, NODE_REPLY_TYPE, renderTree, trimHubContext } from "../core/hub-context.ts";
+import { logEvent } from "../core/log.ts";
+import { readHubState, writeHubState } from "../core/paths.ts";
+import { NODE_MARKER } from "../core/runtime/runtime.ts";
+import { flagString, parseArgs } from "./args.ts";
+import { type NodeReplyDetails, registerRenderers, showView } from "./render.ts";
+import { FOCUS_ENTRY, HubState } from "./state.ts";
+
+const STATUS_WIDGET = "pi-one";
+const STREAM_WIDGET = "pi-one-stream";
+const KEEP_TURNS = 6;
+const IDLE_DISPOSE_MS = 30 * 60_000;
+
+/** Optional modules (tasks, rules, notes) hook in here. */
+export type HubModule = (pi: ExtensionAPI, st: HubState) => void;
+const modules: HubModule[] = [];
+export function registerModule(m: HubModule): void {
+	modules.push(m);
+}
+
+export default function piOne(pi: ExtensionAPI): void {
+	const st = new HubState(pi);
+	pi.registerFlag("no-hub", { description: "Disable the pi-one hub for this session", type: "boolean", default: false });
+	registerRenderers(pi);
+	registerNodeCommands(pi, st);
+	for (const m of modules) m(pi, st);
+
+	pi.on("session_start", async (_event, ctx) => {
+		if (pi.getFlag("no-hub")) return;
+		const marker = ctx.sessionManager
+			.getEntries()
+			.find((e) => e.type === "custom" && (e as { customType?: string }).customType === NODE_MARKER) as { data?: { nodeId?: string } } | undefined;
+		const file = ctx.sessionManager.getSessionFile();
+		// Decide the mode before opening heavy services.
+		const probe = st.open(ctx, false);
+		const self = (marker?.data?.nodeId && probe.graph.getNode(marker.data.nodeId)) || (file ? probe.graph.getBySessionFile(file) : undefined);
+		if (self) {
+			st.mode = "node";
+			st.self = self;
+			for (const t of probe.sharedTools(self)) pi.registerTool(t);
+			ctx.ui.setStatus(STATUS_WIDGET, `◆ node ${self.slug} · /hub to go back`);
+			return;
+		}
+		await st.close();
+		const hub = st.open(ctx, true);
+		st.mode = "hub";
+		if (file) writeHubState({ hubSessionFile: file });
+		for (const t of hub.sharedTools(undefined)) pi.registerTool(t);
+		// Restore focus from the last focus entry.
+		const last = ctx.sessionManager
+			.getEntries()
+			.filter((e) => e.type === "custom" && (e as { customType?: string }).customType === FOCUS_ENTRY)
+			.at(-1) as { data?: { nodeId?: string | null } } | undefined;
+		const id = last?.data?.nodeId;
+		const n = id ? hub.graph.getNode(id) : undefined;
+		st.focusId = n && n.status !== "archived" ? n.id : undefined;
+		hub.events.on("notice", ({ level, text }) => st.ctx?.ui.notify(text, level));
+		st.timers.push(setInterval(() => hub.runtime?.disposeIdle(IDLE_DISPOSE_MS), 5 * 60_000));
+		await updateStatus(st);
+	});
+
+	pi.on("session_shutdown", async () => {
+		await st.close();
+	});
+
+	pi.on("input", async (event, ctx) => {
+		st.ctx = ctx;
+		if (st.mode !== "hub" || event.source === "extension") return { action: "continue" };
+		const focus = st.focus;
+		if (!focus) {
+			logEvent("routing", { action: "route", to: "hub", chars: event.text.length });
+			return { action: "continue" };
+		}
+		const rt = st.hub!.runtime!;
+		if (rt.busy) {
+			if (rt.activeNodeId === focus.id) {
+				await rt.steer(event.text);
+				logEvent("routing", { action: "steer", to: focus.slug, chars: event.text.length });
+				ctx.ui.notify(`Queued for ${focus.slug} (steer).`, "info");
+			} else {
+				ctx.ui.notify("Another node is still working. Wait, or press Escape to abort it.", "warning");
+			}
+			return { action: "handled" };
+		}
+		logEvent("routing", { action: "route", to: focus.slug, chars: event.text.length });
+		void runNodeTurn(pi, st, focus, event.text, ctx);
+		return { action: "handled" };
+	});
+
+	pi.on("before_agent_start", async (event) => {
+		if (st.mode === "hub" && st.hub) {
+			const { tasks, note } = await st.hub.readyTasks().catch(() => ({ tasks: [], note: "(tasks unavailable)" }));
+			event.systemPromptOptions.sections ??= {};
+			event.systemPromptOptions.sections["hub-map"] = buildHubMap({
+				graph: st.hub.graph,
+				focus: st.focus,
+				ready: tasks,
+				vaults: st.hub.graph.listVaults(),
+				tasksNote: note,
+			});
+		} else if (st.mode === "node" && st.self && st.hub) {
+			const kind = st.hub.kinds.get(st.self.kind);
+			event.systemPromptOptions.sections ??= {};
+			event.systemPromptOptions.sections["hub-node"] = [kind?.systemPrompt, st.hub.nodeContext(st.self)].filter(Boolean).join("\n\n");
+		}
+	});
+
+	pi.on("context", async (event) => {
+		if (st.mode !== "hub") return;
+		const trimmed = trimHubContext(event.messages as never[], KEEP_TURNS);
+		if (trimmed !== (event.messages as never[])) return { messages: trimmed };
+	});
+
+	pi.on("model_select", async (_e, ctx) => {
+		st.ctx = ctx;
+	});
+}
+
+// ------------------------------------------------------------------ routing
+
+async function runNodeTurn(pi: ExtensionAPI, st: HubState, node: NodeRow, text: string, ctx: ExtensionContext): Promise<void> {
+	const hub = st.hub!;
+	const rt = hub.runtime!;
+	let streamed = "";
+	let current = "";
+	const tools: string[] = [];
+	let requestRender: (() => void) | undefined;
+	if (ctx.hasUI) {
+		ctx.ui.setWidget(STREAM_WIDGET, (tui, theme) => {
+			requestRender = () => tui.requestRender();
+			return {
+				render(width: number): string[] {
+					const head = theme.fg("accent", `◆ ${node.slug} working`) + theme.fg("dim", " · esc to abort · typing steers the node");
+					const body = wrapTextWithAnsi(streamed.trimEnd(), Math.max(10, width - 2)).slice(-8).map((l) => theme.fg("muted", `  ${l}`));
+					const tool = current ? [theme.fg("dim", `  ⚙ ${current}`)] : [];
+					return [head, ...body, ...tool].map((l) => truncateToWidth(l, width));
+				},
+				invalidate() {},
+			};
+		});
+	}
+	const unsubEsc = ctx.hasUI
+		? ctx.ui.onTerminalInput((data) => {
+				if (data === "\x1b") {
+					void rt.abort();
+					return { consume: true };
+				}
+				return undefined;
+			})
+		: () => {};
+	try {
+		const result = await rt.prompt(node.id, text, (e) => {
+			if (e.type === "text_delta") streamed += e.delta;
+			else if (e.type === "tool_start") {
+				tools.push(e.name);
+				current = `${e.name} ${summarizeArgs(e.args)}`;
+			} else if (e.type === "tool_end") current = "";
+			requestRender?.();
+		});
+		const details: NodeReplyDetails = {
+			slug: node.slug,
+			title: node.title,
+			kind: node.kind,
+			prompt: text,
+			aborted: result.aborted,
+			error: result.error,
+			toolCalls: result.toolCalls,
+			tools,
+			model: rt.modelOf(node.id),
+			modelNote: result.modelNote,
+		};
+		pi.sendMessage({ customType: NODE_REPLY_TYPE, content: result.text || (result.aborted ? "(aborted)" : "(no text reply)"), display: true, details });
+		st.dirty.add(node.id);
+		logEvent("routing", { action: "reply", from: node.slug, aborted: result.aborted, error: result.error ?? null, toolCalls: result.toolCalls });
+	} catch (e) {
+		ctx.ui.notify(`${node.slug}: ${(e as Error).message}`, "error");
+	} finally {
+		unsubEsc();
+		if (ctx.hasUI) ctx.ui.setWidget(STREAM_WIDGET, undefined);
+		await updateStatus(st);
+	}
+}
+
+function summarizeArgs(args: unknown): string {
+	if (!args || typeof args !== "object") return "";
+	const a = args as Record<string, unknown>;
+	const v = a.command ?? a.path ?? a.file_path ?? a.pattern ?? a.query ?? a.title ?? Object.values(a)[0];
+	return typeof v === "string" ? v.split("\n")[0]!.slice(0, 80) : "";
+}
+
+export async function updateStatus(st: HubState): Promise<void> {
+	const ctx = st.ctx;
+	if (!ctx?.hasUI || st.mode !== "hub" || !st.hub) return;
+	const { tasks } = await st.hub.readyTasks().catch(() => ({ tasks: [] as unknown[] }));
+	const f = st.focus;
+	let line: string;
+	if (f) {
+		const u = st.hub.runtime?.usage(f.id);
+		const tokens = u?.tokens ?? f.tokens;
+		const usage = u?.contextWindow ? `${fmtK(tokens ?? 0)}/${fmtK(u.contextWindow)} (${Math.round(u.percent ?? 0)}%)` : `${fmtK(tokens)} tok`;
+		line = `◆ ${f.slug} · ${f.kind} · ${usage} · ready ${tasks.length}`;
+	} else {
+		line = `◆ hub · ${st.hub.graph.listNodes({ status: ["active", "dormant"] }).length} nodes · ready ${tasks.length}`;
+	}
+	ctx.ui.setWidget(STATUS_WIDGET, [ctx.ui.theme.fg("accent", line)]);
+}
+
+function fmtK(n: number): string {
+	return n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n);
+}
+
+// ------------------------------------------------------------------ commands
+
+export function slugCompletions(st: HubState, includeArchived = false) {
+	return (prefix: string) => {
+		const nodes = st.hub?.graph.listNodes({ status: includeArchived ? undefined : ["active", "dormant"] }) ?? [];
+		const items = nodes
+			.filter((n) => n.slug.startsWith(prefix.trim()))
+			.map((n) => ({ value: n.slug, label: n.slug, description: `${n.kind} · ${n.title}` }));
+		return items.length ? items : null;
+	};
+}
+
+function requireHub(st: HubState, ctx: ExtensionCommandContext): st is HubState & { hub: NonNullable<HubState["hub"]> } {
+	if (st.mode === "hub" && st.hub) return true;
+	ctx.ui.notify(st.mode === "node" ? "This is a node session. Use /hub to return to the hub." : "The hub is disabled in this session.", "warning");
+	return false;
+}
+
+function report(ctx: ExtensionContext, e: unknown): void {
+	const msg = e instanceof GraphError ? `${e.message} (rule ${e.rule})` : (e as Error).message;
+	ctx.ui.notify(msg, "error");
+}
+
+async function leaveFocus(st: HubState): Promise<void> {
+	const prev = st.focus;
+	if (prev && st.dirty.has(prev.id) && st.hub) {
+		st.dirty.delete(prev.id);
+		const hub = st.hub;
+		// Background refresh of L0/L1 with the cheap model; failures are only logged.
+		void hub.summarize(prev.id).catch((e: Error) => logEvent("routing", { action: "summary_failed", node: prev.slug, error: e.message }));
+	}
+}
+
+function registerNodeCommands(pi: ExtensionAPI, st: HubState): void {
+	pi.registerCommand("node", {
+		description: "Create a node: /node <title> [--kind coding] [--parent <slug>] [--cwd <path>]",
+		handler: async (args, ctx) => {
+			if (!requireHub(st, ctx)) return;
+			const p = parseArgs(args);
+			const title = p.positional.join(" ").trim();
+			if (!title) return ctx.ui.notify("Usage: /node <title> [--kind coding] [--parent <slug>] [--cwd <path>]", "warning");
+			try {
+				const kind = flagString(p.flags, "kind") ?? "general";
+				const parentSlug = flagString(p.flags, "parent");
+				const parent = parentSlug ? st.hub.graph.requireSlug(parentSlug) : undefined;
+				let cwd = flagString(p.flags, "cwd");
+				if (!cwd && kind === "coding") cwd = ctx.cwd;
+				if (cwd && !existsSync(cwd)) return ctx.ui.notify(`Directory ${cwd} does not exist.`, "error");
+				const node = st.hub.createNode({ kind, title, parentId: parent?.id, cwd: cwd ?? null });
+				await leaveFocus(st);
+				st.setFocus(node, "new");
+				ctx.ui.notify(`Created ${node.slug} (${node.kind}${node.cwd ? ` in ${node.cwd}` : ""}). Focus is on it now.`, "info");
+				await updateStatus(st);
+			} catch (e) {
+				report(ctx, e);
+			}
+		},
+	});
+
+	pi.registerCommand("focus", {
+		description: "Focus a node: your input goes to it",
+		getArgumentCompletions: slugCompletions(st),
+		handler: async (args, ctx) => {
+			if (!requireHub(st, ctx)) return;
+			const slug = args.trim();
+			if (!slug) return ctx.ui.notify("Usage: /focus <slug>", "warning");
+			try {
+				const n = st.hub.graph.getBySlug(slug) ?? st.hub.graph.search(slug, 2).filter((x) => x.status !== "archived")[0];
+				if (!n) return ctx.ui.notify(`No node "${slug}".`, "error");
+				st.hub.graph.assertFocusable(n.id);
+				if (st.focusId !== n.id) await leaveFocus(st);
+				st.setFocus(n, "command");
+				ctx.ui.notify(`Focus: ${n.slug} (${n.kind}). /hub to leave.`, "info");
+				await updateStatus(st);
+			} catch (e) {
+				report(ctx, e);
+			}
+		},
+	});
+
+	pi.registerCommand("where", {
+		description: "Show the current focus",
+		handler: async (_a, ctx) => {
+			if (st.mode === "node" && st.self) return ctx.ui.notify(`Node session ${st.self.slug}. /hub returns to the hub.`, "info");
+			if (!requireHub(st, ctx)) return;
+			const f = st.focus;
+			if (!f) return ctx.ui.notify("No focus: the hub model answers.", "info");
+			const path = st.hub.graph.path(f.id).map((n) => n.slug).join(" / ");
+			ctx.ui.notify(`Focus: ${path} (${f.kind})${f.cwd ? ` · ${f.cwd}` : ""}`, "info");
+		},
+	});
+
+	pi.registerCommand("up", {
+		description: "Move focus to the parent node (or back to the hub at the root)",
+		handler: async (_a, ctx) => {
+			if (!requireHub(st, ctx)) return;
+			const f = st.focus;
+			if (!f) return ctx.ui.notify("Already at the hub.", "info");
+			await leaveFocus(st);
+			const parent = f.parent_id ? st.hub.graph.getNode(f.parent_id) : undefined;
+			const target = parent && parent.status !== "archived" ? parent : undefined;
+			st.setFocus(target, "up");
+			ctx.ui.notify(target ? `Focus: ${target.slug}` : "Back at the hub.", "info");
+			await updateStatus(st);
+		},
+	});
+
+	pi.registerCommand("hub", {
+		description: "Leave the focused node (in a node session: switch back to the hub session)",
+		handler: async (_a, ctx) => {
+			if (st.mode === "node") {
+				const file = readHubState().hubSessionFile;
+				if (file && existsSync(file)) await ctx.switchSession(file);
+				else await ctx.newSession();
+				return;
+			}
+			if (!requireHub(st, ctx)) return;
+			await leaveFocus(st);
+			if (st.focusId) st.setFocus(undefined, "hub");
+			ctx.ui.notify("Hub: the hub model answers.", "info");
+			await updateStatus(st);
+		},
+	});
+
+	pi.registerCommand("graph", {
+		description: "Show the node hierarchy with one-line summaries",
+		handler: async (args, ctx) => {
+			if (!requireHub(st, ctx)) return;
+			const all = args.includes("--all");
+			showView(pi, "Graph", renderTree(st.hub.graph, { includeArchived: all, focusId: st.focusId }));
+		},
+	});
+
+	pi.registerCommand("open", {
+		description: "Switch into a node's own pi session (escape hatch; /hub returns)",
+		getArgumentCompletions: slugCompletions(st),
+		handler: async (args, ctx) => {
+			if (!requireHub(st, ctx)) return;
+			try {
+				const n = st.hub.graph.assertFocusable(st.hub.graph.requireSlug(args.trim()).id);
+				if (st.hub.runtime?.busy) return ctx.ui.notify("A node is still working. Wait or abort first.", "warning");
+				if (!n.session_file || !existsSync(n.session_file)) {
+					// pi writes a session file only once it has a conversation.
+					const first = await ctx.ui.input(`${n.slug} has no conversation yet. First message:`, "");
+					if (!first?.trim()) return;
+					await st.hub.runtime!.prompt(n.id, first.trim());
+				}
+				st.hub.runtime?.dispose(n.id);
+				const file = st.hub.graph.requireNode(n.id).session_file!;
+				logEvent("routing", { action: "open", to: n.slug });
+				await ctx.switchSession(file);
+			} catch (e) {
+				report(ctx, e);
+			}
+		},
+	});
+
+	pi.registerCommand("summarize", {
+		description: "Regenerate L0 and L1 summaries of a node (default: the focused node)",
+		getArgumentCompletions: slugCompletions(st),
+		handler: async (args, ctx) => {
+			if (!requireHub(st, ctx)) return;
+			try {
+				const n = args.trim() ? st.hub.graph.requireSlug(args.trim()) : st.focus;
+				if (!n) return ctx.ui.notify("Usage: /summarize <slug> (or focus a node)", "warning");
+				ctx.ui.notify(`Summarizing ${n.slug}…`, "info");
+				const s = await st.hub.summarize(n.id);
+				st.dirty.delete(n.id);
+				showView(pi, `Summary · ${n.slug}`, [`L0: ${s.summary_l0 ?? ""}`, "", `L1: ${s.summary_l1 ?? ""}`]);
+			} catch (e) {
+				report(ctx, e);
+			}
+		},
+	});
+
+	pi.registerCommand("archive", {
+		description: "Archive a node (status only; nothing is deleted)",
+		getArgumentCompletions: slugCompletions(st),
+		handler: async (args, ctx) => {
+			if (!requireHub(st, ctx)) return;
+			try {
+				const n = st.hub.graph.requireSlug(args.trim());
+				const kids = st.hub.graph.children(n.id).filter((c) => c.status !== "archived");
+				const ok = await ctx.ui.confirm(
+					`Archive ${n.slug}?`,
+					`The node stays in the graph and its session file is kept.${kids.length ? ` Its ${kids.length} child node(s) stay active.` : ""}`,
+				);
+				if (!ok) return;
+				st.hub.graph.archive(n.id);
+				st.hub.runtime?.dispose(n.id);
+				if (st.focusId === n.id) st.setFocus(undefined, "archive");
+				logEvent("routing", { action: "archive", node: n.slug });
+				ctx.ui.notify(`Archived ${n.slug}.`, "info");
+				await updateStatus(st);
+			} catch (e) {
+				report(ctx, e);
+			}
+		},
+	});
+}

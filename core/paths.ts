@@ -1,3 +1,4 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -15,3 +16,17 @@ export const hubPaths = {
 	snapshots: () => join(hubDir(), "views", ".snapshots"),
 	log: () => join(hubDir(), "log"),
 };
+
+/** Small JSON state shared by hub and node-mode instances (e.g. the hub session file for /hub). */
+export function readHubState(): { hubSessionFile?: string } {
+	try {
+		return JSON.parse(readFileSync(join(hubDir(), "state.json"), "utf8")) as { hubSessionFile?: string };
+	} catch {
+		return {};
+	}
+}
+
+export function writeHubState(patch: { hubSessionFile?: string }): void {
+	mkdirSync(hubDir(), { recursive: true });
+	writeFileSync(join(hubDir(), "state.json"), JSON.stringify({ ...readHubState(), ...patch }, null, 2));
+}
