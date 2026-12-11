@@ -13,7 +13,7 @@ export function renderTree(graph: GraphStore, opts: { includeArchived?: boolean;
 			const mark = n.id === opts.focusId ? "▶ " : "- ";
 			const status = n.status === "active" ? "" : ` (${n.status})`;
 			const l0 = n.summary_l0 ? ` — ${n.summary_l0}` : "";
-			lines.push(`${"  ".repeat(depth)}${mark}${n.slug} [${n.kind}]${status}: ${n.title}${l0}`);
+			lines.push(`${"  ".repeat(depth)}${mark}${n.slug} [${n.kind}${n.private ? ", private" : ""}]${status}: ${n.title}${l0}`);
 			walk(n.id, depth + 1);
 		}
 	};

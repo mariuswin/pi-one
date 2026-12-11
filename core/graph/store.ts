@@ -4,6 +4,9 @@ import { dirname, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { migrations } from "./schema.ts";
 import type {
+	GrantMode,
+	PathGrantRow,
+	SessionSourceRow,
 	EdgeRow,
 	EdgeType,
 	ItemKind,
@@ -115,11 +118,12 @@ export class GraphStore {
 				model_class: input.modelClass ?? "medium",
 				status: "active",
 				created_at: now(),
+				private: input.private ? 1 : 0,
 			};
 			this.db
 				.prepare(
-					`INSERT INTO node (id, kind, parent_id, title, slug, cwd, session_file, model_class, status, created_at)
-					 VALUES (:id, :kind, :parent_id, :title, :slug, :cwd, :session_file, :model_class, :status, :created_at)`,
+					`INSERT INTO node (id, kind, parent_id, title, slug, cwd, session_file, model_class, status, created_at, private)
+					 VALUES (:id, :kind, :parent_id, :title, :slug, :cwd, :session_file, :model_class, :status, :created_at, :private)`,
 				)
 				.run(row);
 			return this.requireNode(row.id);
@@ -244,13 +248,15 @@ export class GraphStore {
 			summaryL2: "summary_l2",
 			tokens: "tokens",
 			lastActive: "last_active",
+			private: "private",
 		};
 		const sets: string[] = [];
 		const params: Row = { id };
 		for (const [k, col] of Object.entries(map) as [keyof NodeUpdate, string][]) {
 			if (patch[k] !== undefined) {
 				sets.push(`${col} = :${col}`);
-				params[col] = patch[k] as SQLInputValue;
+				const v = patch[k];
+				params[col] = (typeof v === "boolean" ? (v ? 1 : 0) : v) as SQLInputValue;
 			}
 		}
 		this.requireNode(id);
@@ -434,6 +440,57 @@ export class GraphStore {
 
 	markVaultStructured(id: string): void {
 		this.db.prepare("UPDATE vault SET structured_at = ? WHERE id = ?").run(now(), id);
+	}
+
+	// ---------------------------------------------------------------- privacy
+
+	/** A node is private when it or any ancestor is marked private. */
+	isPrivate(id: string): boolean {
+		return this.path(id).some((n) => n.private === 1);
+	}
+
+	/** Grants a path to a node and its descendants. */
+	grantPath(nodeId: string, path: string, mode: GrantMode): void {
+		this.requireNode(nodeId);
+		this.db
+			.prepare("INSERT INTO path_grant (node_id, path, mode) VALUES (?, ?, ?) ON CONFLICT (node_id, path) DO UPDATE SET mode = excluded.mode")
+			.run(nodeId, resolve(path), mode);
+	}
+
+	revokePath(nodeId: string, path: string): boolean {
+		return Number(this.db.prepare("DELETE FROM path_grant WHERE node_id = ? AND path = ?").run(nodeId, resolve(path)).changes) > 0;
+	}
+
+	/** Grants of the node and its ancestors. */
+	effectiveGrants(nodeId: string): PathGrantRow[] {
+		const ids = this.path(nodeId).map((n) => n.id);
+		const rows = this.db.prepare(`SELECT * FROM path_grant WHERE node_id IN (${ids.map(() => "?").join(",")})`).all(...ids) as unknown as PathGrantRow[];
+		return rows;
+	}
+
+	// ---------------------------------------------------------------- imported sessions
+
+	addSessionSource(row: Omit<SessionSourceRow, "imported_at">): void {
+		this.db
+			.prepare(
+				`INSERT INTO session_source (path, tool, session_id, node_id, cwd, title, first_prompt, started_at, updated_at, messages, adopted, imported_at)
+				 VALUES (:path, :tool, :session_id, :node_id, :cwd, :title, :first_prompt, :started_at, :updated_at, :messages, :adopted, :imported_at)
+				 ON CONFLICT (path) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, messages = excluded.messages`,
+			)
+			.run({ ...row, imported_at: now() } as unknown as Row);
+	}
+
+	getSessionSource(path: string): SessionSourceRow | undefined {
+		return this.db.prepare("SELECT * FROM session_source WHERE path = ?").get(path) as unknown as SessionSourceRow | undefined;
+	}
+
+	sessionSources(nodeId?: string): SessionSourceRow[] {
+		const q = nodeId ? "SELECT * FROM session_source WHERE node_id = ? ORDER BY updated_at DESC" : "SELECT * FROM session_source ORDER BY updated_at DESC";
+		return (nodeId ? this.db.prepare(q).all(nodeId) : this.db.prepare(q).all()) as unknown as SessionSourceRow[];
+	}
+
+	nodeByCwd(cwd: string): NodeRow | undefined {
+		return this.db.prepare("SELECT * FROM node WHERE cwd = ? AND status != 'archived' ORDER BY created_at LIMIT 1").get(resolve(cwd)) as unknown as NodeRow | undefined;
 	}
 }
 

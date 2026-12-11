@@ -23,8 +23,28 @@ export class ToolRuleError extends Error {
  * Resolves the node a tool call acts for. Inside a node session the owner is fixed;
  * in the hub the model must name the node with the `node` argument.
  */
+/**
+ * Slugs a node may address with tools: itself and its descendants. undefined = the hub (all nodes).
+ * Keeps a node from reading or writing other areas, e.g. a coding node on an external model
+ * reading the tasks of a private node.
+ */
+export function scopeOf(hub: Hub, owner: NodeRow | undefined): Set<string> | undefined {
+	if (!owner) return undefined;
+	return new Set([owner.slug, ...hub.graph.descendants(owner.id).map((n) => n.slug)]);
+}
+
+export function assertInScope(hub: Hub, owner: NodeRow | undefined, slug: string | undefined): void {
+	const scope = scopeOf(hub, owner);
+	if (scope && slug && !scope.has(slug)) {
+		throw new ToolRuleError("node-scope", `Node "${owner!.slug}" may only use its own items and tasks and those of its child nodes, not "${slug}". Ask the user to do it from the hub.`);
+	}
+}
+
 export function ownerOf(hub: Hub, owner: NodeRow | undefined, slug: string | undefined): NodeRow {
-	if (slug) return hub.graph.requireSlug(slug);
+	if (slug) {
+		assertInScope(hub, owner, slug);
+		return hub.graph.requireSlug(slug);
+	}
 	if (owner) return owner;
 	throw new ToolRuleError("node-required", "In the hub, pass `node` (a node slug) to say which node this belongs to.");
 }

@@ -3,7 +3,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { NodeRow } from "../graph/types.ts";
 import type { Hub } from "../hub.ts";
-import { ok, ownerOf } from "../tools.ts";
+import { assertInScope, ok, ownerOf, scopeOf } from "../tools.ts";
 import type { TaskService } from "./service.ts";
 import type { Task } from "./types.ts";
 
@@ -43,6 +43,12 @@ export function taskTree(tasks: Task[]): string[] {
 const nodeParam = Type.Optional(Type.String({ description: "Owner node slug. Required in the hub; defaults to the current node." }));
 
 export function taskTools(hub: Hub, svc: () => Promise<TaskService>, owner: NodeRow | undefined): ToolDefinition[] {
+	/** Loads a task and rejects it unless it belongs to the calling node's scope. */
+	const taskInScope = async (id: string): Promise<Task> => {
+		const t = await (await svc()).show(id);
+		assertInScope(hub, owner, t.owner ?? "(no node)");
+		return t;
+	};
 	const guidelines = [
 		"Use task_add for concrete, checkable work items; nest with parent and order with blocked_by instead of writing plans as prose.",
 		"Use task_link with type=blocks when one task must finish before another can start, also across nodes.",
@@ -81,6 +87,8 @@ export function taskTools(hub: Hub, svc: () => Promise<TaskService>, owner: Node
 			parameters: Type.Object({ from: Type.String(), to: Type.String(), type: StringEnum(["parent", "blocks", "relates"] as const) }),
 			async execute(_id, params) {
 				const p = params as { from: string; to: string; type: "parent" | "blocks" | "relates" };
+				// The task that gains the link must be ours; `from` may be any known task (cross-node blockers).
+				await taskInScope(p.to);
 				await (await svc()).link(p.from, p.to, p.type);
 				return ok(`Linked ${p.from} -${p.type}-> ${p.to}.`);
 			},
@@ -97,7 +105,9 @@ export function taskTools(hub: Hub, svc: () => Promise<TaskService>, owner: Node
 			async execute(_id, params) {
 				const p = params as { node?: string; all_nodes?: boolean };
 				const slug = p.all_nodes ? undefined : (p.node ?? owner?.slug);
-				const tasks = await (await svc()).ready(slug);
+				assertInScope(hub, owner, slug);
+				const scope = scopeOf(hub, owner);
+				const tasks = (await (await svc()).ready(slug)).filter((t) => !scope || (t.owner && scope.has(t.owner)));
 				return ok(tasks.length ? tasks.map((t) => formatTask(t)).join("\n") : "No ready tasks.", { tasks });
 			},
 		},
@@ -109,6 +119,7 @@ export function taskTools(hub: Hub, svc: () => Promise<TaskService>, owner: Node
 			parameters: Type.Object({ id: Type.String(), reason: Type.Optional(Type.String()) }),
 			async execute(_id, params) {
 				const p = params as { id: string; reason?: string };
+				await taskInScope(p.id);
 				const t = await (await svc()).done(p.id, p.reason);
 				return ok(`Done: ${formatTask(t)}`, { task: t });
 			},
@@ -122,6 +133,7 @@ export function taskTools(hub: Hub, svc: () => Promise<TaskService>, owner: Node
 			async execute(_id, params) {
 				const p = params as { node?: string; all?: boolean };
 				const slug = p.node ?? owner?.slug;
+				assertInScope(hub, owner, slug);
 				const tasks = await (await svc()).list({ owner: slug, all: p.all });
 				return ok(tasks.length ? taskTree(tasks).join("\n") : "No tasks.", { tasks });
 			},
@@ -132,7 +144,7 @@ export function taskTools(hub: Hub, svc: () => Promise<TaskService>, owner: Node
 			description: "Show one task with description, links, status and metadata.",
 			parameters: Type.Object({ id: Type.String() }),
 			async execute(_id, params) {
-				const t = await (await svc()).show((params as { id: string }).id);
+				const t = await taskInScope((params as { id: string }).id);
 				const lines = [formatTask(t), t.description, t.related.length ? `related: ${t.related.join(", ")}` : "", t.closeReason ? `closed: ${t.closeReason}` : "",
 					Object.keys(t.metadata).length ? `metadata: ${JSON.stringify(t.metadata)}` : ""].filter(Boolean);
 				return ok(lines.join("\n"), { task: t });

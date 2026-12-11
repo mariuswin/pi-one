@@ -24,6 +24,8 @@ export interface NodeRow {
 	tokens: number;
 	last_active: string | null;
 	created_at: string;
+	/** 1 = private: runs only on the `private` model class (default: the hub's model). Inherited by descendants. */
+	private: number;
 }
 
 export interface NewNode {
@@ -34,6 +36,7 @@ export interface NewNode {
 	cwd?: string | null;
 	sessionFile?: string | null;
 	modelClass?: ModelClass;
+	private?: boolean;
 }
 
 export interface NodeUpdate {
@@ -47,6 +50,30 @@ export interface NodeUpdate {
 	summaryL2?: string | null;
 	tokens?: number;
 	lastActive?: string;
+	private?: boolean;
+}
+
+export type GrantMode = "ro" | "rw";
+
+export interface PathGrantRow {
+	node_id: string;
+	path: string;
+	mode: GrantMode;
+}
+
+export interface SessionSourceRow {
+	path: string;
+	tool: "pi" | "claude";
+	session_id: string | null;
+	node_id: string;
+	cwd: string;
+	title: string | null;
+	first_prompt: string | null;
+	started_at: string | null;
+	updated_at: string | null;
+	messages: number;
+	adopted: number;
+	imported_at: string;
 }
 
 export interface EdgeRow {

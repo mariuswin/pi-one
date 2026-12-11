@@ -124,3 +124,22 @@ Obsidian Tasks constraints: ids allow only `[A-Za-z0-9_-]`, so `hub-abc.1` is wr
 - Solving does not block the event loop. There is one worker per process, so the wrapper serializes runs.
 
 Spike: `spikes/s12-clingo.mjs`.
+
+## Privacy boundary (added after phase 1)
+
+### 13. Replacing built-in tools in node sessions; context files
+
+- `customTools` passed to `createAgentSession` with a built-in name (`read`, `bash`, …) replace the built-in; `getAllTools()` then reports them with source `sdk`. The built-in renderers are kept. Spike: `spikes/s13-override.ts`.
+- The `create*ToolDefinition(cwd, { operations })` factories take pluggable file operations. `read`, `edit`, `write`, `ls` and `grep` pass the **resolved absolute path** (after `~`, `@` and unicode-space handling) to these operations, so a check there sees exactly what pi opens. `find` only uses custom operations when `glob` is supplied; pi-one checks its search folder with the same resolution instead. Tools resolve relative paths against `ctx.cwd` (the session cwd), not the factory `cwd`.
+- `BashOperations.exec` must reject with `Error("aborted")` on abort and `Error("timeout:<seconds>")` on timeout, like pi's local backend. `timeout` is in seconds.
+- `DefaultResourceLoader({ agentsFilesOverride })` receives `{ agentsFiles: {path, content}[] }`: pi-one drops context files outside the node's allowlist.
+- pi 1.8 also registers a `powershell` built-in; the kind allowlist leaves it inactive.
+
+### 14. bubblewrap on NixOS
+
+`bwrap` 0.13 works unprivileged (user namespaces). Mounted read-only: `/nix`, `/etc`, `/usr`, `/bin`, `/lib*`, `/sys`, `/run/current-system`, `/run/systemd/resolve`; a tmpfs on `/run` hides `/run/user/<uid>` (keyring, D-Bus, ssh-agent). `--unshare-pid` with a fresh `/proc` hides other processes and their environments. `nix` works inside (daemon socket under `/nix`), as do git and HTTPS. A file is hidden by binding `/dev/null` over it. bwrap is started with an empty environment, so its absolute path is resolved first.
+
+### 15. Session files of pi and Claude Code
+
+- pi: `~/.pi/agent/sessions/<encoded cwd>/<timestamp>_<id>.jsonl`; first line `{"type":"session","cwd",…}`, then `message` entries (`user`/`assistant`/`toolResult`), `session_info` (name).
+- Claude Code: `~/.claude/projects/<encoded cwd>/<session id>.jsonl`; lines of `type` `user`/`assistant` with `cwd`, `sessionId`, `message.content` (string or blocks), `isMeta`, `isSidechain`; `ai-title` lines carry a title. Subagent transcripts live in subfolders. User text contains `<system-reminder>` and slash-command wrappers, which the import strips.

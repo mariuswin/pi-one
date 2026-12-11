@@ -8,13 +8,18 @@ export interface ModelClassEntry {
 	thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 }
 
-export type ModelClassMap = Partial<Record<ModelClass, ModelClassEntry>>;
+/** `private` is not a node setting: private nodes and their summaries always resolve to it. */
+export type ResolvableClass = ModelClass | "private";
+
+export type ModelClassMap = Partial<Record<ResolvableClass, ModelClassEntry>>;
 
 /**
  * Reads ~/.pi/hub/models.json, e.g.
  * { "strong": { "provider": "anthropic", "model": "claude-opus-5-5", "thinking": "high" },
  *   "cheap":  { "provider": "openai", "model": "gpt-5-mini" } }
  * Missing file or class → caller falls back to the model currently selected in pi.
+ * "private" (optional): the trusted model for private nodes, e.g. a TEE-hosted model. Without it,
+ * private nodes use the model selected in pi, i.e. the hub's own model.
  * The file is re-read on every call, so edits take effect without a restart.
  */
 export function loadModelClasses(path = hubPaths.models()): { map: ModelClassMap; error?: string } {
@@ -22,7 +27,7 @@ export function loadModelClasses(path = hubPaths.models()): { map: ModelClassMap
 	try {
 		const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
 		const map: ModelClassMap = {};
-		for (const cls of ["strong", "medium", "cheap"] as const) {
+		for (const cls of ["strong", "medium", "cheap", "private"] as const) {
 			const e = raw[cls] as Partial<ModelClassEntry> | undefined;
 			if (e && typeof e.provider === "string" && typeof e.model === "string") map[cls] = e as ModelClassEntry;
 		}
@@ -43,7 +48,7 @@ export interface ResolvedModel<M> {
 	fallback?: string;
 }
 
-export function resolveModelClass<M>(cls: ModelClass, lookup: ModelLookup<M>, fallback: M | undefined, path?: string): ResolvedModel<M> {
+export function resolveModelClass<M>(cls: ResolvableClass, lookup: ModelLookup<M>, fallback: M | undefined, path?: string): ResolvedModel<M> {
 	const { map, error } = loadModelClasses(path);
 	const entry = map[cls];
 	if (!entry) return { model: fallback, fallback: error ?? (Object.keys(map).length ? `no "${cls}" entry in models.json` : undefined) };

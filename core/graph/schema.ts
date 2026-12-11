@@ -75,4 +75,31 @@ export const migrations: string[] = [
 		structured_at  TEXT
 	);
 	`,
+	// 2: privacy boundary and session import.
+	`
+	ALTER TABLE node ADD COLUMN private INTEGER NOT NULL DEFAULT 0;
+
+	CREATE TABLE path_grant (
+		node_id  TEXT NOT NULL REFERENCES node(id),
+		path     TEXT NOT NULL,
+		mode     TEXT NOT NULL CHECK (mode IN ('ro','rw')),
+		PRIMARY KEY (node_id, path)
+	);
+
+	CREATE TABLE session_source (
+		path          TEXT PRIMARY KEY,
+		tool          TEXT NOT NULL CHECK (tool IN ('pi','claude')),
+		session_id    TEXT,
+		node_id       TEXT NOT NULL REFERENCES node(id),
+		cwd           TEXT NOT NULL,
+		title         TEXT,
+		first_prompt  TEXT,
+		started_at    TEXT,
+		updated_at    TEXT,
+		messages      INTEGER NOT NULL DEFAULT 0,
+		adopted       INTEGER NOT NULL DEFAULT 0,
+		imported_at   TEXT NOT NULL
+	);
+	CREATE INDEX session_source_node ON session_source(node_id);
+	`,
 ];

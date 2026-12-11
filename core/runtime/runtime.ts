@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import type { Model } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
@@ -13,7 +14,10 @@ import {
 import type { GraphStore } from "../graph/store.ts";
 import type { NodeRow } from "../graph/types.ts";
 import { type KindTemplate, loadKinds, matchesPattern } from "./kinds.ts";
-import { resolveModelClass } from "./models.ts";
+import { logEvent } from "../log.ts";
+import { nodeAccess, within } from "../policy/access.ts";
+import { nodeBuiltinTools } from "../policy/tools.ts";
+import { type ResolvableClass, resolveModelClass } from "./models.ts";
 
 /** Custom entry written into every node session so that any pi instance can recognize it. */
 export const NODE_MARKER = "pi-one-node";
@@ -135,11 +139,16 @@ export class NodeRuntime {
 		if (kind?.systemPrompt) append.push(kind.systemPrompt);
 		const extra = this.opts.nodeContext?.(node);
 		if (extra) append.push(extra);
+		const access = nodeAccess(graph, node);
+		mkdirSync(access.root, { recursive: true });
+		const allowedRoots = [...access.rw, ...access.ro, agentDir];
 		const resourceLoader = new DefaultResourceLoader({
 			cwd,
 			agentDir,
 			settingsManager,
 			appendSystemPrompt: append,
+			// Context files (AGENTS.md …) only from folders the node may read, plus the global agent dir.
+			agentsFilesOverride: (base) => ({ agentsFiles: base.agentsFiles.filter((f) => allowedRoots.some((r) => within(f.path, r))) }),
 			extensionsOverride: (base) => ({
 				...base,
 				extensions: base.extensions.filter((e) => !this.opts.isHubExtension(e.path)),
@@ -148,7 +157,7 @@ export class NodeRuntime {
 		await resourceLoader.reload();
 
 		const modelRuntime = await this.opts.modelRuntime();
-		const resolved = resolveModelClass(node.model_class, modelRuntime, this.opts.fallbackModel());
+		const resolved = resolveModelClass(this.classOf(node), modelRuntime, this.opts.fallbackModel());
 
 		const { session } = await createAgentSession({
 			cwd,
@@ -159,19 +168,17 @@ export class NodeRuntime {
 			settingsManager,
 			resourceLoader,
 			sessionManager: sm,
-			customTools: this.opts.sharedTools(node),
+			// Same names as the built-ins: path-checked file tools and sandboxed bash replace them.
+			customTools: [...nodeBuiltinTools(access, node.slug), ...this.opts.sharedTools(node)],
 		});
 		await session.bindExtensions({ mode: "print" });
 
 		if (kind) {
 			const filtered = session
 				.getAllTools()
-				.filter((t) => {
-					const src = t.sourceInfo.source;
-					// Built-in and hub tools follow the kind's allowlist; other extensions' tools stay enabled.
-					if (src === "builtin" || src === "sdk") return matchesPattern(t.name, kind.tools);
-					return true;
-				})
+				// Every tool, including other extensions' tools, follows the kind's allowlist:
+				// an unchecked extension tool could read past the node's allowlist.
+				.filter((t) => matchesPattern(t.name, kind.tools))
 				.map((t) => t.name);
 			session.setActiveToolsByName(filtered);
 		}
@@ -292,13 +299,19 @@ export class NodeRuntime {
 
 	/** Re-reads models.json before each turn, so a changed class applies without reopening the node. */
 	private async applyModelClass(node: NodeRow, session: AgentSession, entry: OpenNode): Promise<void> {
-		const resolved = resolveModelClass(node.model_class, await this.opts.modelRuntime(), this.opts.fallbackModel());
+		const resolved = resolveModelClass(this.classOf(node), await this.opts.modelRuntime(), this.opts.fallbackModel());
 		// Report a fallback once per change, not on every turn.
 		if (resolved.fallback !== entry.lastFallback) entry.modelNote = resolved.fallback;
 		entry.lastFallback = resolved.fallback;
 		const cur = session.model;
 		if (resolved.model && (cur?.provider !== resolved.model.provider || cur?.id !== resolved.model.id)) await session.setModel(resolved.model);
 		if (resolved.thinking && session.thinkingLevel !== resolved.thinking) session.setThinkingLevel(resolved.thinking);
+		logEvent("routing", { action: "node_turn", node: node.slug, private: this.opts.graph.isPrivate(node.id), provider: session.model?.provider, model: session.model?.id });
+	}
+
+	/** Private nodes (or children of private nodes) run only on the `private` class. */
+	classOf(node: NodeRow): ResolvableClass {
+		return this.opts.graph.isPrivate(node.id) ? "private" : node.model_class;
 	}
 
 	modelOf(nodeId: string): string | undefined {

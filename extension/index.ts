@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 /**
  * pi-one hub extension. Thin layer over core/: commands, routing, widget, rendering.
  *
@@ -19,6 +20,7 @@ import { flagString, parseArgs } from "./args.ts";
 import { type NodeReplyDetails, registerRenderers, showView } from "./render.ts";
 import { FOCUS_ENTRY, HubState } from "./state.ts";
 import { registerVaultCommands } from "./notes.ts";
+import { registerPrivacyCommands } from "./privacy.ts";
 import { attachRuleEvents, registerRuleCommands } from "./rules.ts";
 import { attachTaskEvents, registerTaskCommands } from "./tasks.ts";
 
@@ -34,6 +36,7 @@ export default function piOne(pi: ExtensionAPI): void {
 	registerNodeCommands(pi, st);
 	registerTaskCommands(pi, st, slugCompletions(st));
 	registerRuleCommands(pi, st);
+	registerPrivacyCommands(pi, st, slugCompletions(st), () => updateStatus(st));
 	registerVaultCommands(pi, st, (node, text, ctx, opts) => runNodeTurn(pi, st, node, text, ctx, opts), () => updateStatus(st));
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -70,6 +73,9 @@ export default function piOne(pi: ExtensionAPI): void {
 		attachRuleEvents(pi, st);
 		// Tell the user once if bd is missing; everything else keeps working.
 		void hub.tasks().catch((e: Error) => ctx.ui.notify(e.message, "warning"));
+		if (!hub.graph.listNodes().length) {
+			ctx.ui.notify("New hub: /onboard brings in your existing pi and Claude Code sessions as nodes (it asks before changing anything).", "info");
+		}
 		st.timers.push(setInterval(() => hub.runtime?.disposeIdle(IDLE_DISPOSE_MS), 5 * 60_000));
 		await updateStatus(st);
 	});
@@ -268,20 +274,20 @@ async function leaveFocus(st: HubState): Promise<void> {
 
 function registerNodeCommands(pi: ExtensionAPI, st: HubState): void {
 	pi.registerCommand("node", {
-		description: "Create a node: /node <title> [--kind coding] [--parent <slug>] [--cwd <path>]",
+		description: "Create a node: /node <title> [--kind coding] [--parent <slug>] [--cwd <path>] [--private]",
 		handler: async (args, ctx) => {
 			if (!requireHub(st, ctx)) return;
-			const p = parseArgs(args);
+			const p = parseArgs(args, ["private"]);
 			const title = p.positional.join(" ").trim();
 			if (!title) return ctx.ui.notify("Usage: /node <title> [--kind coding] [--parent <slug>] [--cwd <path>]", "warning");
 			try {
 				const kind = flagString(p.flags, "kind") ?? "general";
 				const parentSlug = flagString(p.flags, "parent");
 				const parent = parentSlug ? st.hub.graph.requireSlug(parentSlug) : undefined;
-				let cwd = flagString(p.flags, "cwd");
+				let cwd = flagString(p.flags, "cwd")?.replace(/^~(?=$|\/)/, homedir());
 				if (!cwd && kind === "coding") cwd = ctx.cwd;
 				if (cwd && !existsSync(cwd)) return ctx.ui.notify(`Directory ${cwd} does not exist.`, "error");
-				const node = st.hub.createNode({ kind, title, parentId: parent?.id, cwd: cwd ?? null });
+				const node = st.hub.createNode({ kind, title, parentId: parent?.id, cwd: cwd ?? null, private: p.flags.private ? true : undefined });
 				await leaveFocus(st);
 				st.setFocus(node, "new");
 				ctx.ui.notify(`Created ${node.slug} (${node.kind}${node.cwd ? ` in ${node.cwd}` : ""}). Focus is on it now.`, "info");

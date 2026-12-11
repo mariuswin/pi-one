@@ -8,9 +8,12 @@ import type { ItemRow, ModelClass, NewNode, NodeRow, VaultKind, VaultRow } from 
 import type { Task, TaskOrigin } from "./tasks/types.ts";
 import { hubDir, hubPaths } from "./paths.ts";
 import { loadKinds, type KindTemplate } from "./runtime/kinds.ts";
-import { resolveModelClass } from "./runtime/models.ts";
+import { type ResolvableClass, resolveModelClass } from "./runtime/models.ts";
 import { NodeRuntime } from "./runtime/runtime.ts";
 import { summarizeNode } from "./runtime/summaries.ts";
+import { applyImport, type ImportPlan, type ImportResult, readTranscript } from "./import/sessions.ts";
+import { pastSessionTools } from "./import/tools.ts";
+import { privateByPath } from "./policy/access.ts";
 import { notesTools } from "./notes/tools.ts";
 import { vaultTitle } from "./notes/vaults.ts";
 import { RuleEngine, type RulesRunResult } from "./rules/engine.ts";
@@ -78,7 +81,8 @@ export class Hub {
 		this.graph = new GraphStore(opts.graphPath ?? hubPaths.graph());
 		this.kinds = opts.kinds ?? loadKinds();
 		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
-		this.addToolProvider(() => notesTools(this));
+		this.addToolProvider((owner) => notesTools(this, owner));
+		this.addToolProvider((owner) => pastSessionTools(this, owner));
 		this.rules = new RuleEngine(this.graph, () => this.tasks(), opts.rulePackDirs);
 		this.views = new TaskViews(this.graph, () => this.tasks());
 		// Rule triggers: completed tasks and property changes re-derive tasks of nodes with rule packs.
@@ -168,7 +172,9 @@ export class Hub {
 	createNode(input: NewNode): NodeRow {
 		const kind = this.kinds.get(input.kind);
 		if (!kind) throw new Error(`Unknown kind "${input.kind}". Known kinds: ${[...this.kinds.keys()].join(", ")}.`);
-		const node = this.graph.createNode({ ...input, modelClass: input.modelClass ?? kind.modelClass });
+		// Notes and nodes in private folders (policy.json) are private by default: they stay on the trusted model.
+		const priv = input.private ?? (input.kind === "notes" || (input.cwd ? privateByPath(input.cwd) : false));
+		const node = this.graph.createNode({ ...input, modelClass: input.modelClass ?? kind.modelClass, private: priv });
 		if (!node.cwd) {
 			const ws = join(hubDir(), "nodes", node.slug);
 			mkdirSync(ws, { recursive: true });
@@ -192,24 +198,47 @@ export class Hub {
 			`You are the node "${node.title}" (slug ${node.slug}, kind ${node.kind}) in a hub of sessions. Path: ${path}.`,
 			"The user reaches you through the hub. Answer as this node; stay within its scope.",
 		];
-		if (parent?.summary_l1) lines.push(`Parent node "${parent.title}" summary: ${parent.summary_l1}`);
+		// A private parent's summary never reaches a node that may run on an external model.
+		if (parent?.summary_l1 && (!this.graph.isPrivate(parent.id) || this.graph.isPrivate(node.id))) {
+			lines.push(`Parent node "${parent.title}" summary: ${parent.summary_l1}`);
+		}
 		return lines.join("\n");
 	}
 
-	async resolveModel(cls: ModelClass) {
+	async resolveModel(cls: ResolvableClass) {
 		const mr = await this.modelRuntime();
 		return resolveModelClass(cls, mr, this.opts.fallbackModel());
 	}
 
-	/** Regenerates L0 and L1 of a node with the `cheap` model class. */
+	/** Regenerates L0 and L1 of a node with the `cheap` model class (`private` for private nodes). */
 	async summarize(nodeId: string, signal?: AbortSignal): Promise<NodeRow> {
 		if (!this.runtime) throw new Error("Summaries need the hub runtime.");
 		const node = this.graph.requireNode(nodeId);
 		const session = await this.runtime.openNode(nodeId);
-		const { model, fallback } = await this.resolveModel("cheap");
-		if (!model) throw new Error(`No model for class "cheap"${fallback ? ` (${fallback})` : ""}.`);
+		// Private nodes are summarized by the trusted `private` model, never by `cheap`.
+		const cls = this.graph.isPrivate(node.id) ? "private" : "cheap";
+		const { model, fallback } = await this.resolveModel(cls);
+		if (!model) throw new Error(`No model for class "${cls}"${fallback ? ` (${fallback})` : ""}.`);
 		const mr = await this.modelRuntime();
 		const s = await summarizeNode(mr, model, node, session.messages, signal);
+		return this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1 });
+	}
+
+	/** Creates the nodes of an import plan. Imported session files are only read, never changed. */
+	importSessions(plan: ImportPlan): ImportResult {
+		return applyImport(this.graph, plan, (input) => this.createNode({ ...input, sessionFile: input.sessionFile ?? null }));
+	}
+
+	/** Summaries from imported sessions (newest five), on `private` for private nodes, else `cheap`. */
+	async summarizeImported(nodeId: string, signal?: AbortSignal): Promise<NodeRow> {
+		const node = this.graph.requireNode(nodeId);
+		const cls = this.graph.isPrivate(node.id) ? "private" : "cheap";
+		const { model, fallback } = await this.resolveModel(cls);
+		if (!model) throw new Error(`No model for class "${cls}"${fallback ? ` (${fallback})` : ""}.`);
+		const sources = this.graph.sessionSources(node.id).slice(0, 5).reverse();
+		const messages = sources.flatMap((s) => readTranscript(s.path, s.tool).map((l) => ({ role: l.role, content: l.text })));
+		if (!messages.length) return node;
+		const s = await summarizeNode(await this.modelRuntime(), model, node, messages as never, signal);
 		return this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1 });
 	}
 
