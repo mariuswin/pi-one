@@ -7,6 +7,7 @@ import type { ResultInbox } from "../core/claude/jobs.ts";
 import { Hub } from "../core/hub.ts";
 import type { NodeRow } from "../core/graph/types.ts";
 import { logEvent } from "../core/log.ts";
+import { hubFlagDenies } from "../core/policy/node-tools.ts";
 
 export const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGE_REAL = safeReal(PACKAGE_ROOT);
@@ -52,6 +53,7 @@ export class HubState {
 		this.hub = new Hub({
 			withRuntime,
 			isHubExtension,
+			hubDenyTools: () => hubFlagDenies(),
 			modelRuntime: () => ModelRuntime.create(),
 			fallbackModel: () => this.ctx?.model,
 		});

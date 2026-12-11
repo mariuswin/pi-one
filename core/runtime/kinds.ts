@@ -8,8 +8,14 @@ export interface KindTemplate {
 	kind: string;
 	description: string;
 	modelClass: ModelClass;
-	/** Tool name patterns (`*` wildcard) for built-in and hub tools. Tools of other extensions stay enabled. */
+	/** `tools:` — patterns (`*` wildcard) for pi-one's own tools: pi's built-ins and the hub's shared tools. */
 	tools: string[];
+	/**
+	 * `extension_tools:` — patterns for tools of other pi packages (e.g. pi-web's web_search, read_url).
+	 * Default `[*]`: all on. `[]` turns them all off for the kind. Private nodes never get the web
+	 * tools, whatever this says (core/policy/node-tools.ts).
+	 */
+	extensionTools: string[];
 	systemPrompt: string;
 	source: string;
 }
@@ -40,6 +46,7 @@ function parseKind(file: string): KindTemplate {
 		description: String(data.description ?? ""),
 		modelClass: (["strong", "medium", "cheap"].includes(mc) ? mc : "medium") as ModelClass,
 		tools: Array.isArray(data.tools) ? data.tools : ["*"],
+		extensionTools: Array.isArray(data.extension_tools) ? data.extension_tools : ["*"],
 		systemPrompt: body,
 		source: file,
 	};

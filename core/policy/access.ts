@@ -23,6 +23,10 @@ export interface PolicyConfig {
 	env: string[];
 	/** Folders whose nodes are private by default (new nodes and /onboard). */
 	private: string[];
+	/** Tool name patterns no node session gets (e.g. ["web_search", "read_url"] = no web in nodes). See node-tools.ts. */
+	nodeDenyTools: string[];
+	/** Tool name patterns private nodes never get, on top of the web tools (which they never get anyway). */
+	privateDenyTools: string[];
 }
 
 export const DEFAULT_POLICY: PolicyConfig = {
@@ -32,11 +36,15 @@ export const DEFAULT_POLICY: PolicyConfig = {
 	deny: [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.kdbx", "id_rsa*", "id_ed25519*", "id_ecdsa*", ".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials.json", "secrets.json"],
 	env: [],
 	private: ["~/Documents", "~/Pictures", "~/Photos", "~/Downloads", "~/Desktop", "~/Videos", "~/Music"],
+	nodeDenyTools: [],
+	privateDenyTools: [],
 };
 
 export const policyPath = () => join(hubDir(), "policy.json");
 
 export const expand = (p: string) => (p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : resolve(p));
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /** Reads ~/.pi/hub/policy.json; missing keys take the defaults. Lists replace the defaults unless prefixed in `extra*`. */
 export function loadPolicy(path = policyPath()): { policy: PolicyConfig; error?: string } {
@@ -51,6 +59,8 @@ export function loadPolicy(path = policyPath()): { policy: PolicyConfig; error?:
 				deny: [...(raw.deny ?? DEFAULT_POLICY.deny), ...(raw.extraDeny ?? [])],
 				env: raw.env ?? [],
 				private: [...(raw.private ?? DEFAULT_POLICY.private), ...(raw.extraPrivate ?? [])],
+				nodeDenyTools: strings(raw.nodeDenyTools),
+				privateDenyTools: strings(raw.privateDenyTools),
 			},
 		};
 	} catch (e) {

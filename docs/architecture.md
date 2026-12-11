@@ -137,6 +137,27 @@ Start pi with `--no-hub` to disable the extension for one run.
 All nodes and the hub get these tools; the kind of a node decides which of pi's built-in tools it
 has (see `kinds/*.md`, override in `~/.pi/hub/kinds/`).
 
+**Tools of other pi packages** (installed in `~/.pi/agent/settings.json`, e.g. pi-web's
+`web_search` and `read_url`) reach the hub and every node. Rules for node sessions
+(`core/policy/node-tools.ts`):
+
+1. A kind's `tools: [...]` decides pi-one's own tools: pi's built-ins and the hub tools below.
+2. Other packages' tools are on by default. A kind opts out with `extension_tools: [...]` in its
+   frontmatter (`[]` = none, `[web_*]` = only those). To change a bundled kind, copy it to
+   `~/.pi/hub/kinds/<kind>.md`; that file replaces the whole kind.
+3. Off in all nodes: `nodeDenyTools` in `policy.json` (e.g. `["web_search", "read_url"]`), and the
+   web tools when the hub itself runs with `pi --no-web`. Nodes start through the SDK, so pi-web
+   never sees the hub's flag; pi-one passes it on.
+4. **Private nodes never get `web_search` or `read_url`**, whatever the kind or policy says: a search
+   query leaves the machine through SearXNG's upstream engines, and `read_url` fetches arbitrary
+   pages (a URL can carry private text). `privateDenyTools` in `policy.json` adds more tools to this
+   rule; it cannot remove the web tools.
+
+A turn that asks for its own tool list (e.g. `/structure`) only narrows this set. The rules apply
+when a node's session opens; a privacy change reopens it. Tools that were turned off are logged as
+`node_tools_off` in `log/routing.jsonl`. The hub session is your normal pi session: there,
+`--no-web` is handled by pi-web itself.
+
 | Tool | Purpose |
 | --- | --- |
 | `remember` | Store a fact, decision, todo, preference or property (`key`/`value`; no value = unknown). Rejects anything that looks like a secret. |
@@ -356,8 +377,10 @@ macOS) nodes refuse shell commands unless `"sandbox": "off"` is set; then node s
 `PATH` by default: add `pkgs.bubblewrap` to `environment.systemPackages`.
 
 **Scoped tools.** `remember`, `task_*` and `past_sessions` reach only the node itself and its child
-nodes; `notes_search` searches only vaults the node may read. Tools of other pi extensions are active
-in a node only if its kind lists them. Context files (`AGENTS.md`) are loaded only from readable folders.
+nodes; `notes_search` searches only vaults the node may read. Tools of other pi packages are on in
+nodes unless the kind, `nodeDenyTools` or `--no-web` turns them off; private nodes never get the web
+tools (see [Tools for the model](#tools-for-the-model)). Such tools run with the hub's rights, not in
+the node's sandbox or path checks: turn off any package tool that reads files. Context files (`AGENTS.md`) are loaded only from readable folders.
 
 `~/.pi/hub/policy.json` (optional; lists replace the defaults, `extra*` lists add to them):
 
@@ -368,7 +391,9 @@ in a node only if its kind lists them. Context files (`AGENTS.md`) are loaded on
   "extraRo": ["/srv/shared"],
   "extraRw": ["~/.cargo/registry"],
   "extraDeny": ["*.sqlite"],
-  "env": ["CARGO_HOME"]
+  "env": ["CARGO_HOME"],
+  "nodeDenyTools": [],
+  "privateDenyTools": ["mail_*"]
 }
 ```
 
@@ -376,7 +401,9 @@ in a node only if its kind lists them. Context files (`AGENTS.md`) are loaded on
 Every node turn is logged with the provider and model it ran on (`log/routing.jsonl`). The hub
 session itself is not sandboxed: it is your normal pi session.
 
-Limits: nodes have network access, so a node can send out what it may read. A model provider or a
+Limits: nodes have network access, so a node can send out what it may read (the bwrap sandbox does
+not cut the network; keeping web tools away from private nodes stops the easy path, not a determined
+`curl`). A model provider or a
 router in front of it (such as an aggregator) sees what it is sent; check what a "TEE" offer
 actually guarantees.
 

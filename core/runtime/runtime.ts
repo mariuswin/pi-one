@@ -16,6 +16,7 @@ import type { NodeRow } from "../graph/types.ts";
 import { type KindTemplate, loadKinds, matchesPattern } from "./kinds.ts";
 import { logEvent } from "../log.ts";
 import { canRead, nodeAccess, within } from "../policy/access.ts";
+import { selectNodeTools } from "../policy/node-tools.ts";
 import { nodeBuiltinTools } from "../policy/tools.ts";
 import { type ResolvableClass, resolveModelClass } from "./models.ts";
 
@@ -53,6 +54,8 @@ export interface NodeRuntimeOptions {
 	fallbackModel: () => Model<any> | undefined;
 	/** Hub tools that every node gets (remember, task_*, notes_search, ...). */
 	sharedTools: (node: NodeRow) => ToolDefinition[];
+	/** Tool patterns the hub turns off in every node (e.g. the web tools when the hub runs with --no-web). */
+	hubDenyTools?: () => string[];
 	/** True for extension paths that must not load in node sessions (the hub extension itself). */
 	isHubExtension: (path: string) => boolean;
 	/** Extra system-prompt text per node (identity, parent context). */
@@ -69,6 +72,8 @@ interface OpenNode {
 	session: AgentSession;
 	/** What the session was built from (folder, ancestry, privacy, grants); see structure(). */
 	structure: string;
+	/** Tools the node may use (node-tools.ts); a turn's own tool list can only narrow this. */
+	allowed: string[];
 	lastUsed: number;
 	modelNote?: string;
 	lastFallback?: string;
@@ -175,6 +180,7 @@ export class NodeRuntime {
 
 		const modelRuntime = await this.opts.modelRuntime();
 		const resolved = resolveModelClass(this.classOf(node), modelRuntime, this.opts.fallbackModel());
+		const ownTools = [...nodeBuiltinTools(access, node.slug), ...this.opts.sharedTools(node)];
 
 		const { session } = await createAgentSession({
 			cwd,
@@ -186,26 +192,33 @@ export class NodeRuntime {
 			resourceLoader,
 			sessionManager: sm,
 			// Same names as the built-ins: path-checked file tools and sandboxed bash replace them.
-			customTools: [...nodeBuiltinTools(access, node.slug), ...this.opts.sharedTools(node)],
+			customTools: ownTools,
 		});
 		await session.bindExtensions({ mode: "print" });
 
-		if (kind) {
-			const filtered = session
-				.getAllTools()
-				// Every tool, including other extensions' tools, follows the kind's allowlist:
-				// an unchecked extension tool could read past the node's allowlist.
-				.filter((t) => matchesPattern(t.name, kind.tools))
-				.map((t) => t.name);
-			session.setActiveToolsByName(filtered);
-		}
+		// pi-one's tools follow the kind's allowlist, other packages' tools are on unless the kind,
+		// the policy or the hub turns them off, and private nodes never get the web tools.
+		const own = new Set(ownTools.map((t) => t.name));
+		const { active, dropped } = selectNodeTools(
+			session.getAllTools().map((t) => ({ name: t.name, own: own.has(t.name) || t.sourceInfo?.path?.startsWith("builtin:") === true })),
+			{
+				kindTools: kind?.tools ?? ["*"],
+				extensionTools: kind?.extensionTools ?? ["*"],
+				private: graph.isPrivate(node.id),
+				policy: access.policy,
+				hubDeny: this.opts.hubDenyTools?.(),
+			},
+		);
+		session.setActiveToolsByName(active);
+		const off = dropped.filter((d) => d.reason !== "kind");
+		if (off.length) logEvent("routing", { action: "node_tools_off", node: node.slug, tools: off.map((d) => `${d.name}:${d.reason}`) });
 
 		if (fresh) {
 			sm.appendCustomEntry(NODE_MARKER, { nodeId: node.id, slug: node.slug, kind: node.kind });
 			session.setSessionName(`[hub] ${node.title}`);
 		}
 
-		const entry: OpenNode = { session, structure: this.structure(nodeId), lastUsed: Date.now(), modelNote: resolved.fallback, lastFallback: resolved.fallback };
+		const entry: OpenNode = { session, structure: this.structure(nodeId), allowed: active, lastUsed: Date.now(), modelNote: resolved.fallback, lastFallback: resolved.fallback };
 		this.open.set(nodeId, entry);
 		return entry;
 	}
@@ -252,7 +265,8 @@ export class NodeRuntime {
 				}
 			});
 			const previousTools = session.getActiveToolNames();
-			if (opts.tools) session.setActiveToolsByName(session.getAllTools().map((t) => t.name).filter((n) => matchesPattern(n, opts.tools!)));
+			// A turn's tool list narrows the node's tools; it never adds one the node may not have (e.g. web in a private node).
+			if (opts.tools) session.setActiveToolsByName(entry.allowed.filter((n) => matchesPattern(n, opts.tools!)));
 			try {
 				await session.prompt(text, { source: "extension" });
 			} catch (e) {

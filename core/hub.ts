@@ -57,6 +57,8 @@ export interface HubOptions {
 	isHubExtension: (path: string) => boolean;
 	/** Whether this process hosts node sessions (hub mode) or only serves tools (node mode). */
 	withRuntime: boolean;
+	/** Tool patterns turned off in every node session (the hub's --no-web; see node-tools.ts). */
+	hubDenyTools?: () => string[];
 	graphPath?: string;
 	/** Rule pack search path (default: ~/.pi/hub/rules, then the bundled packs). */
 	rulePackDirs?: string[];
@@ -129,6 +131,7 @@ export class Hub {
 				modelRuntime: () => this.modelRuntime(),
 				fallbackModel: opts.fallbackModel,
 				isHubExtension: opts.isHubExtension,
+				hubDenyTools: opts.hubDenyTools,
 				sharedTools: (node) => this.sharedTools(node),
 				nodeContext: (node) => this.nodeContext(node),
 				askWrite: (node, path) => this.approveWrite(node, path),
