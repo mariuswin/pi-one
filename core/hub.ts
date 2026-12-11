@@ -5,11 +5,15 @@ import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { GraphStore } from "./graph/store.ts";
 import type { ItemRow, ModelClass, NewNode, NodeRow } from "./graph/types.ts";
+import type { Task, TaskOrigin } from "./tasks/types.ts";
 import { hubDir, hubPaths } from "./paths.ts";
 import { loadKinds, type KindTemplate } from "./runtime/kinds.ts";
 import { resolveModelClass } from "./runtime/models.ts";
 import { NodeRuntime } from "./runtime/runtime.ts";
 import { summarizeNode } from "./runtime/summaries.ts";
+import { BD_VERSION, BdClient, BdMissingError } from "./tasks/bd.ts";
+import { TaskService } from "./tasks/service.ts";
+import { taskTools } from "./tasks/tools.ts";
 import { phase2Stubs, rememberTool } from "./tools.ts";
 
 export interface ReadyTaskInfo {
@@ -23,7 +27,8 @@ export interface ReadyTaskInfo {
 export interface HubEvents {
 	/** A task became ready because another task changed. Phase 2 forwards this to the owner node. */
 	task_unblocked: [{ task: ReadyTaskInfo; byTask: string; byNode?: string }];
-	tasks_changed: [{ node?: string }];
+	tasks_changed: [{ node?: string; origin: TaskOrigin }];
+	task_done: [{ task: Task; origin: TaskOrigin }];
 	item_changed: [{ node: NodeRow; item: ItemRow }];
 	notice: [{ level: "info" | "warning" | "error"; text: string }];
 }
@@ -38,6 +43,8 @@ export interface HubOptions {
 	/** Whether this process hosts node sessions (hub mode) or only serves tools (node mode). */
 	withRuntime: boolean;
 	graphPath?: string;
+	/** Overrides for the Beads client (tests). */
+	bd?: { beadsDir?: string; bin?: string; env?: Record<string, string> };
 	agentDir?: string;
 	sessionDir?: string;
 	kinds?: Map<string, KindTemplate>;
@@ -60,6 +67,15 @@ export class Hub {
 		mkdirSync(hubDir(), { recursive: true });
 		this.graph = new GraphStore(opts.graphPath ?? hubPaths.graph());
 		this.kinds = opts.kinds ?? loadKinds();
+		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
+		this.readyTasks = async () => {
+			try {
+				const ready = await (await this.tasks()).ready();
+				return { tasks: ready.map((t) => ({ id: t.id, title: t.title, owner: t.owner, due: t.due })) };
+			} catch (e) {
+				return { tasks: [], note: e instanceof BdMissingError ? "(Beads/bd not installed: tasks disabled)" : `(tasks unavailable: ${(e as Error).message.split("\n")[0]})` };
+			}
+		};
 		if (opts.withRuntime) {
 			this.runtime = new NodeRuntime({
 				graph: this.graph,
@@ -73,6 +89,31 @@ export class Hub {
 				nodeContext: (node) => this.nodeContext(node),
 			});
 		}
+	}
+
+	private tasksPromise: Promise<TaskService> | undefined;
+
+	/** The task service. Rejects with BdMissingError (install hint) when bd is not available. */
+	tasks(): Promise<TaskService> {
+		this.tasksPromise ??= (async () => {
+			const bd = new BdClient({ beadsDir: this.opts.bd?.beadsDir ?? hubPaths.beads(), bin: this.opts.bd?.bin, env: this.opts.bd?.env });
+			const v = await bd.version();
+			if (v !== BD_VERSION) {
+				this.events.emit("notice", { level: "warning", text: `pi-one is tested with bd ${BD_VERSION}; found ${v}. Task commands may misbehave.` });
+			}
+			return new TaskService(bd, {
+				onUnblocked: (e) =>
+					this.events.emit("task_unblocked", { task: { id: e.task.id, title: e.task.title, owner: e.task.owner, due: e.task.due }, byTask: e.byTask, byNode: e.byNode }),
+				onChanged: (owners, origin) => {
+					for (const node of owners.length ? owners : [undefined]) this.events.emit("tasks_changed", { node, origin });
+				},
+				onDone: (task, origin) => this.events.emit("task_done", { task, origin }),
+			});
+		})().catch((e) => {
+			this.tasksPromise = undefined;
+			throw e;
+		});
+		return this.tasksPromise;
 	}
 
 	modelRuntime(): Promise<ModelRuntime> {

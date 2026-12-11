@@ -1,7 +1,8 @@
 /**
  * Test-only pi extension: registers a scripted "faux" provider so the hub can be driven
  * in a real TUI without an API key. Replies:
- *   "run: <cmd>"   -> calls bash with <cmd>, then reports "ran <cmd>"
+ *   "run: <cmd>"   -> calls bash with <cmd>, then reports the result
+ *   "tool: <name> <json>" -> calls any tool with the JSON arguments, then reports the result
  *   "slow"         -> waits 3 s (abortable), then "slow done"
  *   anything else  -> "echo(<model id>): <text>"
  * Summary requests (system prompt asks for JSON) get a JSON summary.
@@ -18,9 +19,14 @@ export default function (pi: ExtensionAPI) {
 		if (sys.includes('{\\"l0\\"') || sys.includes('{"l0"')) {
 			return fauxAssistantMessage('{"l0": "Test node summary.", "l1": "Longer test summary."}');
 		}
-		if (last?.role === "toolResult") return fauxAssistantMessage(`ran tool ${last.toolName}`);
+		if (last?.role === "toolResult") {
+			const out = (last.content ?? []).map((c: any) => c.text ?? "").join("");
+			return fauxAssistantMessage(`ran tool ${last.toolName}${last.isError ? " (error)" : ""}: ${out}`);
+		}
 		const text = typeof last?.content === "string" ? last.content : (last?.content ?? []).map((c: any) => c.text ?? "").join("");
 		if (text.startsWith("run: ")) return fauxAssistantMessage(fauxToolCall("bash", { command: text.slice(5) }));
+		const tool = /^tool: (\S+) (.*)$/s.exec(text);
+		if (tool) return fauxAssistantMessage(fauxToolCall(tool[1]!, JSON.parse(tool[2]!)));
 		if (text === "slow") {
 			for (let i = 0; i < 30; i++) {
 				if (options?.signal?.aborted) return fauxAssistantMessage("", { stopReason: "aborted" });

@@ -18,25 +18,19 @@ import { NODE_MARKER } from "../core/runtime/runtime.ts";
 import { flagString, parseArgs } from "./args.ts";
 import { type NodeReplyDetails, registerRenderers, showView } from "./render.ts";
 import { FOCUS_ENTRY, HubState } from "./state.ts";
+import { attachTaskEvents, registerTaskCommands } from "./tasks.ts";
 
 const STATUS_WIDGET = "pi-one";
 const STREAM_WIDGET = "pi-one-stream";
 const KEEP_TURNS = 6;
 const IDLE_DISPOSE_MS = 30 * 60_000;
 
-/** Optional modules (tasks, rules, notes) hook in here. */
-export type HubModule = (pi: ExtensionAPI, st: HubState) => void;
-const modules: HubModule[] = [];
-export function registerModule(m: HubModule): void {
-	modules.push(m);
-}
-
 export default function piOne(pi: ExtensionAPI): void {
 	const st = new HubState(pi);
 	pi.registerFlag("no-hub", { description: "Disable the pi-one hub for this session", type: "boolean", default: false });
 	registerRenderers(pi);
 	registerNodeCommands(pi, st);
-	for (const m of modules) m(pi, st);
+	registerTaskCommands(pi, st, slugCompletions(st));
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (pi.getFlag("no-hub")) return;
@@ -68,6 +62,9 @@ export default function piOne(pi: ExtensionAPI): void {
 		const n = id ? hub.graph.getNode(id) : undefined;
 		st.focusId = n && n.status !== "archived" ? n.id : undefined;
 		hub.events.on("notice", ({ level, text }) => st.ctx?.ui.notify(text, level));
+		attachTaskEvents(pi, st, () => updateStatus(st));
+		// Tell the user once if bd is missing; everything else keeps working.
+		void hub.tasks().catch((e: Error) => ctx.ui.notify(e.message, "warning"));
 		st.timers.push(setInterval(() => hub.runtime?.disposeIdle(IDLE_DISPOSE_MS), 5 * 60_000));
 		await updateStatus(st);
 	});
