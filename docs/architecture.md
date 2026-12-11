@@ -75,6 +75,18 @@ has (see `kinds/*.md`, override in `~/.pi/hub/kinds/`).
 | `past_sessions` | Earlier pi and Claude Code sessions of the node's project (after `/onboard`). |
 | `ask_node`, `handoff` | Interface only; implemented in phase 2. |
 
+Hub only:
+
+| Tool | Purpose |
+| --- | --- |
+| `node_send` | Send a message to a node and get its reply (focus stays). |
+| `node_focus` | Hand the conversation to a node (empty slug: back to the hub). |
+| `node_create` | Create a node; private by default inside private folders. |
+| `claude_code` | Delegate to Claude Code: `claude -p --output-format stream-json` in the node's folder, inside the node's sandbox plus `~/.claude` and `~/.claude.json` (its login and sessions). Continues the node's latest Claude Code session unless `new_session`; `permission_mode` `auto` (default), `acceptEdits` or `plan`. Refused for private nodes. Every call is logged with session id and cost. |
+
+The bundled skill `skills/delegate-to-claude-code` tells the hub model how to brief Claude Code
+(goal, context, scope, what "done" means, git policy, nothing private) and how to check its answer.
+
 ## Tasks
 
 Beads is the only task store. Each task carries its owner node as label `node:<slug>`. Every write
@@ -277,8 +289,10 @@ core/          all logic; no imports from the TUI or the extension API
   notes/       vault detection, structure plans, search
   policy/      allowlist, guarded file tools, bubblewrap sandbox
   import/      /onboard: pi and Claude Code session import, past_sessions
+  claude/      claude_code: headless Claude Code in the sandbox; node_create
 extension/     the thin pi extension: commands, routing, rendering
 kinds/         bundled node kinds
+skills/        bundled skills (delegate-to-claude-code)
 rules/         bundled rule packs
 docs/          architecture.md (this file), api-notes.md (pi, Beads and clingo findings), rule-packs.md
 test/          vitest suites and the TUI end-to-end harness (test/e2e)
@@ -315,10 +329,8 @@ Pinned versions: pi 1.8.0, clingo-wasm 0.6.0, bd 1.4.0.
 
 ## Roadmap (detailed)
 
-- **Hub that acts:** tools for the hub model to create, open and focus nodes and route a message,
-  so the commands above become optional (automatic routing).
-- **Claude Code as a node runtime:** drive `claude -p --output-format stream-json --resume <id>`
-  inside the same sandbox, so imported Claude Code sessions can be continued as nodes.
+- **Claude Code sessions as focusable nodes:** today the hub delegates single tasks with
+  `claude_code`; next, `/focus` on a Claude Code session streams the conversation like a pi node.
 - **Secrets without exposure:** a `with_secret` tool runs a command with a named secret from the
   user's keystore (Secret Service / KeePassXC by default, configurable via `PI_HUB_SECRET_CMD` for
   `pass`, GNOME Keyring or env vars). The model only sees key names; the value goes straight into

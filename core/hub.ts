@@ -13,6 +13,7 @@ import { NodeRuntime } from "./runtime/runtime.ts";
 import { summarizeNode } from "./runtime/summaries.ts";
 import { applyImport, type ImportPlan, type ImportResult, readTranscript } from "./import/sessions.ts";
 import { pastSessionTools } from "./import/tools.ts";
+import { claudeCodeTool, nodeCreateTool } from "./claude/tools.ts";
 import { privateByPath, tooBroad } from "./policy/access.ts";
 import { logEvent } from "./log.ts";
 import { notesTools } from "./notes/tools.ts";
@@ -84,6 +85,8 @@ export class Hub {
 		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
 		this.addToolProvider((owner) => notesTools(this, owner));
 		this.addToolProvider((owner) => pastSessionTools(this, owner));
+		// Hub-only tools: act on the graph and delegate to Claude Code.
+		this.addToolProvider((owner) => (owner ? [] : [nodeCreateTool(this), claudeCodeTool(this)]));
 		this.rules = new RuleEngine(this.graph, () => this.tasks(), opts.rulePackDirs);
 		this.views = new TaskViews(this.graph, () => this.tasks());
 		// Rule triggers: completed tasks and property changes re-derive tasks of nodes with rule packs.

@@ -3,7 +3,7 @@
  * allowed paths, a private /tmp and /proc, and a cleaned environment (no API keys, no keyring or
  * D-Bus sockets, no other processes).
  */
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -75,13 +75,13 @@ function masks(access: NodeAccess): string[] {
 }
 
 /** bwrap arguments for a command run in `cwd`. */
-export function bwrapArgs(access: NodeAccess, cwd: string, env: Record<string, string>): string[] {
+export function bwrapArgs(access: NodeAccess, cwd: string, env: Record<string, string>, extraRw: string[] = []): string[] {
 	const a = ["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--new-session"];
 	a.push("--tmpfs", "/run");
 	for (const p of SYSTEM_RO) a.push("--ro-bind-try", p, p);
 	a.push("--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--dir", homedir());
 	for (const p of access.ro) a.push("--ro-bind-try", p, p);
-	for (const p of access.rw) a.push("--bind-try", p, p);
+	for (const p of [...access.rw, ...extraRw]) a.push("--bind-try", p, p);
 	for (const f of masks(access)) a.push("--ro-bind", "/dev/null", f);
 	a.push("--chdir", cwd, "--clearenv");
 	for (const [k, v] of Object.entries(env)) a.push("--setenv", k, v);
@@ -89,33 +89,54 @@ export function bwrapArgs(access: NodeAccess, cwd: string, env: Record<string, s
 }
 
 /** BashOperations that run every command inside the sandbox. */
+/**
+ * Starts argv inside the sandbox (own process group). extraRw: additional read-write paths, e.g. the
+ * state folder of a CLI agent. Returns undefined when bwrap is not available.
+ */
+export function spawnSandboxed(
+	access: NodeAccess,
+	cwd: string,
+	argv: string[],
+	opts: { env?: NodeJS.ProcessEnv; extraRw?: string[]; stdin?: boolean } = {},
+): ChildProcess | undefined {
+	const bwrap = findBwrap();
+	if (!bwrap) return undefined;
+	// The session folder may be broader than the node folder (e.g. the home folder): run in the node folder then.
+	if (![...access.rw, ...access.ro].some((r) => within(real(cwd), r))) cwd = access.root;
+	const env = sandboxEnv({ ...process.env, ...opts.env }, access.policy.env);
+	env.HOME = homedir();
+	return spawn(bwrap, [...bwrapArgs(access, cwd, env, opts.extraRw), ...argv], {
+		stdio: [opts.stdin ? "pipe" : "ignore", "pipe", "pipe"],
+		detached: true,
+		env: {},
+	});
+}
+
+/** Kills a process group started by spawnSandboxed. */
+export function killGroup(child: ChildProcess): void {
+	try {
+		if (child.pid) process.kill(-child.pid, "SIGKILL");
+	} catch {
+		// already gone
+	}
+}
+
+export const SANDBOX_MISSING =
+	"Sandbox unavailable: bubblewrap (bwrap) is not installed, so this node cannot run commands.\n" +
+	'Install bubblewrap, or set "sandbox": "off" in ~/.pi/hub/policy.json to run without a sandbox.\n';
+
+/** BashOperations that run every command inside the sandbox. */
 export function sandboxedBash(access: NodeAccess, shell = "bash"): BashOperations {
 	return {
 		exec: (command, cwd, options) =>
 			new Promise((resolvePromise, rejectPromise) => {
-				const bwrap = findBwrap();
-				if (!bwrap) {
-					options.onData(
-						Buffer.from(
-							"Sandbox unavailable: bubblewrap (bwrap) is not installed, so this node cannot run shell commands.\n" +
-								'Install bubblewrap, or set "sandbox": "off" in ~/.pi/hub/policy.json to run without a sandbox.\n',
-						),
-					);
+				const child = spawnSandboxed(access, cwd, [shell, "-c", command], { env: options.env });
+				if (!child) {
+					options.onData(Buffer.from(SANDBOX_MISSING));
 					resolvePromise({ exitCode: 126 });
 					return;
 				}
-				// The session folder may be broader than the node folder (e.g. the home folder): run in the node folder then.
-				if (![...access.rw, ...access.ro].some((r) => within(real(cwd), r))) cwd = access.root;
-				const env = sandboxEnv({ ...process.env, ...options.env }, access.policy.env);
-				env.HOME = homedir();
-				const child = spawn(bwrap, [...bwrapArgs(access, cwd, env), shell, "-c", command], { stdio: ["ignore", "pipe", "pipe"], detached: true, env: {} });
-				const kill = () => {
-					try {
-						if (child.pid) process.kill(-child.pid, "SIGKILL");
-					} catch {
-						// already gone
-					}
-				};
+				const kill = () => killGroup(child);
 				let timedOut = false;
 				const timer = options.timeout
 					? setTimeout(() => {
@@ -125,8 +146,8 @@ export function sandboxedBash(access: NodeAccess, shell = "bash"): BashOperation
 					: undefined;
 				if (options.signal?.aborted) kill();
 				else options.signal?.addEventListener("abort", kill, { once: true });
-				child.stdout.on("data", (d: Buffer) => options.onData(d));
-				child.stderr.on("data", (d: Buffer) => options.onData(d));
+				child.stdout!.on("data", (d: Buffer) => options.onData(d));
+				child.stderr!.on("data", (d: Buffer) => options.onData(d));
 				child.on("error", (e) => {
 					options.onData(Buffer.from(`${e.message}\n`));
 					resolvePromise({ exitCode: 127 });

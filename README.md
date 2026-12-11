@@ -34,8 +34,11 @@ Run `pi`. On the first start the hub asks two things:
    node; the newest pi session of a folder continues in it, older sessions stay readable for that
    node. Session files are never changed.
 
-Then talk. Without focus the hub answers and knows all nodes, ready tasks and vaults.
-`/focus <slug>` sends your input to a node, `/hub` comes back, `/graph` shows the tree.
+Then talk. The hub knows all nodes, ready tasks and vaults, and acts on its own: it asks a node,
+hands the conversation to a node, creates a node for new work, or delegates bigger coding jobs to
+**Claude Code** (headless, in the project's folder and sandbox, continuing that project's Claude Code
+session; a bundled skill tells the hub how to brief it). `/hub` always brings you back, `/graph`
+shows the tree.
 
 ## Security
 
@@ -44,8 +47,8 @@ pi-one assumes your hub runs on a model you trust and that nodes may run on exte
 notes vaults, hidden files of your home folder (`.ssh`, `.config`, …) and secret files (`.env`,
 keys) are never readable for nodes on external models; private nodes run only on the private
 model. Nodes write only inside their own folder and ask you before writing anywhere else. Their
-shell runs in a bubblewrap sandbox that sees only the node's folder and has no API keys in its
-environment. Every node turn is logged with the model it used. Nodes still have network access, so
+shell, and Claude Code when the hub delegates to it, run in a bubblewrap sandbox that sees only the
+node's folder and has no API keys in its environment. Every node turn is logged with the model it used. Nodes still have network access, so
 whatever a node may read can leave the machine through its model. Details:
 [docs/architecture.md](docs/architecture.md#privacy-and-security).
 
@@ -74,9 +77,8 @@ Without it, everything uses the model selected in pi.
 
 ## Roadmap
 
-- **Next:** a hub that acts on its own (creates, opens and routes to nodes without commands),
-  Claude Code as a node type inside the same sandbox, a `with_secret` tool (keys from your keystore
-  go straight into a command, the model only sees names) and GitHub tools on top of it.
+- **Next:** a `with_secret` tool (keys from your keystore go straight into a command, the model
+  only sees names) and GitHub tools on top of it; Claude Code sessions as focusable nodes.
 - **Later:** a GUI for opening node sessions and reading and editing their Markdown files, a
   daemon for laptop and server, Telegram, e-mail, scheduled jobs, rebalancing of the graph and
   self-extension.

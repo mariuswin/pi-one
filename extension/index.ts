@@ -21,6 +21,7 @@ import { type NodeReplyDetails, registerRenderers, showView } from "./render.ts"
 import { FOCUS_ENTRY, HubState } from "./state.ts";
 import { registerVaultCommands } from "./notes.ts";
 import { registerPrivacyCommands, runOnboarding } from "./privacy.ts";
+import { registerHubTools } from "./hub-tools.ts";
 import { attachRuleEvents, registerRuleCommands } from "./rules.ts";
 import { attachTaskEvents, registerTaskCommands } from "./tasks.ts";
 
@@ -60,6 +61,7 @@ export default function piOne(pi: ExtensionAPI): void {
 		st.mode = "hub";
 		if (file) writeHubState({ hubSessionFile: file });
 		for (const t of hub.sharedTools(undefined)) pi.registerTool(t);
+		registerHubTools(pi, st);
 		// Restore focus from the last focus entry.
 		const last = ctx.sessionManager
 			.getEntries()
@@ -148,7 +150,7 @@ export async function runNodeTurn(
 	node: NodeRow,
 	text: string,
 	ctx: ExtensionContext,
-	opts: { tools?: string[] } = {},
+	opts: { tools?: string[]; quiet?: boolean } = {},
 ): Promise<NodeTurnResult | undefined> {
 	const hub = st.hub!;
 	const rt = hub.runtime!;
@@ -200,7 +202,8 @@ export async function runNodeTurn(
 			model: rt.modelOf(node.id),
 			modelNote: result.modelNote,
 		};
-		pi.sendMessage({ customType: NODE_REPLY_TYPE, content: result.text || (result.aborted ? "(aborted)" : "(no text reply)"), display: true, details });
+		// quiet: called from a hub tool; the reply becomes the tool result instead of a message.
+		if (!opts.quiet) pi.sendMessage({ customType: NODE_REPLY_TYPE, content: result.text || (result.aborted ? "(aborted)" : "(no text reply)"), display: true, details });
 		st.dirty.add(node.id);
 		logEvent("routing", { action: "reply", from: node.slug, aborted: result.aborted, error: result.error ?? null, toolCalls: result.toolCalls });
 		return result;
@@ -265,7 +268,7 @@ function report(ctx: ExtensionContext, e: unknown): void {
 	ctx.ui.notify(msg, "error");
 }
 
-async function leaveFocus(st: HubState): Promise<void> {
+export async function leaveFocus(st: HubState): Promise<void> {
 	const prev = st.focus;
 	if (prev && st.dirty.has(prev.id) && st.hub) {
 		st.dirty.delete(prev.id);

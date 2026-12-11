@@ -4,10 +4,19 @@
   "description": "One session, many contexts: a hub extension for the pi coding agent with a session graph, Beads tasks, a clingo rule engine and notes vaults.",
   "type": "module",
   "license": "MIT",
-  "keywords": ["pi-package"],
-  "engines": { "node": ">=22.19.0" },
+  "keywords": [
+    "pi-package"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "pi": {
-    "extensions": ["./extension/index.ts"]
+    "extensions": [
+      "./extension/index.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

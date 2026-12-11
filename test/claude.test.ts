@@ -1,0 +1,63 @@
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { Hub } from "../core/hub.ts";
+import { findBwrap } from "../core/policy/sandbox.ts";
+import { fauxRuntime, tempLayout } from "./helpers.ts";
+
+/** A stand-in for `claude -p --output-format stream-json`: logs its arguments, writes a session file. */
+const FAKE = `#!/usr/bin/env bash
+echo "$@" >> "$PWD/.claude-args"
+SID=s-$(($(wc -l < "$PWD/.claude-args")))
+mkdir -p "$HOME/.claude/projects/p"
+echo '{"type":"user","cwd":"'$PWD'","sessionId":"'$SID'","message":{"role":"user","content":"task"}}' > "$HOME/.claude/projects/p/$SID.jsonl"
+echo '{"type":"system","subtype":"init","session_id":"'$SID'","model":"fake"}'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}},{"type":"text","text":"Did it."}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"All done in '$SID'","session_id":"'$SID'","total_cost_usd":0.01}'
+`;
+
+describe.skipIf(!findBwrap())("claude_code tool", () => {
+	it("runs Claude Code in the node folder, continues its session, and refuses private nodes", async () => {
+		const l = tempLayout();
+		const home = join(l.root, "home");
+		const repo = join(l.work, "repo");
+		mkdirSync(join(home, ".claude"), { recursive: true });
+		writeFileSync(join(home, ".claude.json"), "{}");
+		mkdirSync(repo, { recursive: true });
+		const bin = join(repo, "fake-claude");
+		writeFileSync(bin, FAKE);
+		chmodSync(bin, 0o755);
+		const oldHome = process.env.HOME;
+		process.env.HOME = home;
+		process.env.PI_HUB_CLAUDE_BIN = bin;
+		try {
+			const { modelRuntime } = await fauxRuntime(l.agent);
+			const hub = new Hub({ modelRuntime: async () => modelRuntime, fallbackModel: () => undefined, isHubExtension: () => false, withRuntime: false, graphPath: ":memory:" });
+			const tool = (name: string) => hub.sharedTools(undefined).find((t) => t.name === name)!;
+			const run = async (name: string, params: object) =>
+				((await tool(name).execute("1", params, undefined, undefined, {} as never)).content[0] as { text: string }).text;
+
+			expect(await run("node_create", { title: "Repo", cwd: repo })).toMatch(/Created node repo \(general in /);
+			const updates: string[] = [];
+			const first = await tool("claude_code").execute("1", { node: "repo", prompt: "do it" }, undefined, (u) => updates.push(JSON.stringify(u)), {} as never);
+			expect((first.content[0] as { text: string }).text).toMatch(/session s-1 · 1 tool calls · \$0\.010\]\n\nAll done in s-1/);
+			expect(updates.join()).toContain("Bash ls");
+			expect(await run("claude_code", { node: "repo", prompt: "next" })).toContain("All done in s-2");
+			const args = readFileSync(join(repo, ".claude-args"), "utf8").trim().split("\n");
+			expect(args[0]).not.toContain("--resume");
+			expect(args[1]).toContain("--resume s-1");
+			expect(args[1]).toContain("--permission-mode auto");
+			expect(await run("claude_code", { node: "repo", prompt: "fresh", new_session: true })).toContain("s-3");
+			expect(readFileSync(join(repo, ".claude-args"), "utf8").trim().split("\n")[2]).not.toContain("--resume");
+
+			hub.createNode({ kind: "general", title: "Diary", private: true });
+			await expect(run("claude_code", { node: "diary", prompt: "x" })).rejects.toThrow(/private-node/);
+			// Nodes do not get hub tools.
+			expect(hub.sharedTools(hub.graph.requireSlug("repo")).map((t) => t.name)).not.toContain("claude_code");
+			await hub.dispose();
+		} finally {
+			process.env.HOME = oldHome;
+			delete process.env.PI_HUB_CLAUDE_BIN;
+		}
+	});
+});
