@@ -16,6 +16,7 @@ import { vaultTitle } from "./notes/vaults.ts";
 import { RuleEngine, type RulesRunResult } from "./rules/engine.ts";
 import { BD_VERSION, BdClient, BdMissingError } from "./tasks/bd.ts";
 import { TaskService } from "./tasks/service.ts";
+import { TaskViews } from "./tasks/views.ts";
 import { taskTools } from "./tasks/tools.ts";
 import { phase2Stubs, rememberTool } from "./tools.ts";
 
@@ -63,6 +64,8 @@ export class Hub {
 	readonly kinds: Map<string, KindTemplate>;
 	readonly runtime: NodeRuntime | undefined;
 	readonly rules: RuleEngine;
+	/** Markdown task lists; started by the hub extension in hub mode only. */
+	readonly views: TaskViews;
 	private modelRuntimePromise: Promise<ModelRuntime> | undefined;
 	/** Extra shared-tool providers (tasks, notes) registered by later modules. */
 	private readonly toolProviders: ((owner: NodeRow | undefined) => ToolDefinition[])[] = [];
@@ -77,6 +80,7 @@ export class Hub {
 		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
 		this.addToolProvider(() => notesTools(this));
 		this.rules = new RuleEngine(this.graph, () => this.tasks(), opts.rulePackDirs);
+		this.views = new TaskViews(this.graph, () => this.tasks());
 		// Rule triggers: completed tasks and property changes re-derive tasks of nodes with rule packs.
 		this.events.on("task_done", ({ task, origin }) => {
 			if (origin === "rules" || !task.owner) return;
@@ -224,6 +228,7 @@ export class Hub {
 	}
 
 	dispose(): Promise<void> | void {
+		this.views.stop();
 		const done = this.runtime?.disposeAll();
 		return Promise.resolve(done).finally(() => this.graph.close());
 	}

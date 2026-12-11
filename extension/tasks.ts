@@ -53,5 +53,14 @@ export function attachTaskEvents(pi: ExtensionAPI, st: HubState, refresh: () => 
 		st.ctx?.ui.notify(text, "info");
 		if (cross) showView(pi, "Task ready", [text, task.owner ? `/focus ${task.owner} to work on it.` : ""].filter(Boolean));
 	});
-	hub.events.on("tasks_changed", () => void refresh());
+	hub.events.on("tasks_changed", ({ node }) => {
+		void refresh();
+		if (node) void hub.views.regenerate(node);
+	});
+	hub.views.onNotice = (slug, notices, applied) => {
+		if (applied.length) st.ctx?.ui.notify(`Applied from ${slug}.md: ${applied.join("; ")}`, "info");
+		if (notices.length) showView(pi, `Not applied from ${slug}.md`, [...notices, "The file was restored from Beads; see the notice block at its top."]);
+	};
+	// Pick up edits made while pi was not running, then watch. Skipped silently without bd.
+	void hub.tasks().then(() => hub.views.start(), () => undefined);
 }
