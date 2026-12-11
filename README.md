@@ -300,6 +300,12 @@ Pinned versions: pi 1.8.0, clingo-wasm 0.6.0, bd 1.4.0.
 
 - **Phase 2:** automatic routing, a context broker with briefings and detail levels, `ask_node`,
   `handoff`, items and "unblocked" events forwarded to nodes, embeddings.
+  **Secrets without exposure:** a `with_secret` tool runs a command with a named secret from the
+  user's keystore (Secret Service / KeePassXC by default, configurable via `PI_HUB_SECRET_CMD` for
+  `pass`, GNOME Keyring or env vars). The model only ever sees key names; the value goes straight
+  into the subprocess, never into sessions, items or logs. First use of each key asks for
+  confirmation. On top of it: GitHub tools (`gh_repo_create`, `gh_pr_create`, `gh_issue_*`) that
+  confirm anything public or destructive.
 - **Phase 3:** a daemon (`hubd`) for laptop and server, the TUI over RPC, Telegram, scheduled jobs,
   e-mail (Gmail API, IMAP/SMTP).
 - **Phase 4:** rebalancing (compact, split, merge, promote, archive) and self-extension with git,
