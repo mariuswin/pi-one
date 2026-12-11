@@ -1,6 +1,7 @@
 import { type ExtensionAPI, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Box, Markdown, Text } from "@earendil-works/pi-tui";
-import { NODE_REPLY_TYPE } from "../core/hub-context.ts";
+import type { JobInfo } from "../core/claude/jobs.ts";
+import { CLAUDE_RESULT_TYPE, NODE_REPLY_TYPE } from "../core/hub-context.ts";
 
 export const VIEW_TYPE = "hub-view";
 
@@ -48,6 +49,17 @@ export function registerRenderers(pi: ExtensionAPI): void {
 		if (d?.error) foot.push(theme.fg("error", `error: ${d.error}`));
 		if (d?.modelNote) foot.push(theme.fg("warning", `model fallback: ${d.modelNote}`));
 		if (foot.length) box.addChild(new Text(theme.fg("dim", foot.join(" · ")), 0, 0));
+		return box;
+	});
+
+	pi.registerMessageRenderer(CLAUDE_RESULT_TYPE, (message, { expanded, outputPad }, theme) => {
+		const d = message.details as JobInfo | undefined;
+		const box = new Box(outputPad, 1, (t) => theme.bg("customMessageBg", t));
+		const state = d?.state ?? "done";
+		const color = state === "done" ? "accent" : state === "aborted" ? "warning" : "error";
+		box.addChild(new Text(`${theme.fg(color, theme.bold(`◆ Claude Code ${d?.id ?? ""} · ${d?.node ?? ""} · ${state}`))}`, 0, 0));
+		const body = typeof message.content === "string" ? message.content.split("\n").slice(1).join("\n").trim() : "";
+		if (body) box.addChild(new Markdown(expanded ? body : body.split("\n").slice(0, 14).join("\n"), 0, 0, getMarkdownTheme()));
 		return box;
 	});
 

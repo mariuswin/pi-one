@@ -18,7 +18,7 @@ interface Root {
 export function DocsView({ graph, onOpenFile }: { graph: Graph; onOpenFile: (path: string) => void }) {
 	const [filter, setFilter] = useState("");
 	const vaultSlugs = new Set(graph.vaults.map((v) => v.slug));
-	const vaults: Root[] = graph.vaults.map((v) => ({ key: `v:${v.slug}`, slug: v.slug, label: v.slug, path: v.path, private: v.private, badge: v.isDefault ? "default" : v.kind }));
+	const vaults: Root[] = graph.vaults.map((v) => ({ key: `v:${v.slug}`, slug: v.slug, label: v.slug, path: v.path, private: v.private, badge: v.isDefault ? "default" : undefined }));
 	const folders: Root[] = useMemo(() => {
 		const seen = new Set(graph.vaults.map((v) => v.path));
 		return graph.nodes
@@ -76,7 +76,7 @@ function RootSection({ root, filter, onOpenFile, startOpen }: { root: Root; filt
 				<span className="twisty">{show ? "▾" : "▸"}</span>
 				<span className="docs-root-name">{root.label}</span>
 				{root.private && <span className="lock">🔒</span>}
-				{root.badge && <span className="pill">{root.badge}</span>}
+				{root.badge && <span className="muted small">{root.badge}</span>}
 				<span className="muted small ellipsis docs-root-path">{root.path}</span>
 				{files && <span className="muted small">{files.length}</span>}
 			</button>
@@ -90,6 +90,17 @@ function RootSection({ root, filter, onOpenFile, startOpen }: { root: Root; filt
 							<span className="muted small">{x.mtime.slice(0, 10)}</span>
 						</button>
 					))}
+					{files && !f && (
+						<button
+							className="docs-file docs-new"
+							onClick={() => {
+								const name = window.prompt(`New note in ${root.path} (path below it):`, "new-note.md");
+								if (name?.trim()) onOpenFile(`${root.path}/${name.trim().replace(/^\/+/, "").replace(/(\.md)?$/, ".md")}`);
+							}}
+						>
+							<span className="muted">+ New note</span>
+						</button>
+					)}
 				</div>
 			)}
 		</section>

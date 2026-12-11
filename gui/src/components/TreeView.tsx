@@ -2,12 +2,17 @@ import { useMemo, useState } from "react";
 import type { Graph, GraphNode } from "../api";
 import { KIND_COLORS } from "./GraphView";
 
-/** Hierarchical node tree for the sidebar, with search. Clicking a node opens it. */
-export function TreeView({ graph, onOpen, active, showArchived }: { graph: Graph; onOpen: (slug: string) => void; active?: string; showArchived: boolean }) {
+/**
+ * Hierarchical node tree for the sidebar, with search. Clicking a node opens it. Archived nodes sit
+ * in a collapsed "Archived" group at the end (search finds them too).
+ */
+export function TreeView({ graph, onOpen, active }: { graph: Graph; onOpen: (slug: string) => void; active?: string }) {
 	const [filter, setFilter] = useState("");
 	const [closed, setClosed] = useState<Set<string>>(new Set());
+	const [archivedOpen, setArchivedOpen] = useState(false);
 
-	const nodes = useMemo(() => graph.nodes.filter((n) => !n.mergedInto && (showArchived || n.status !== "archived")), [graph, showArchived]);
+	const nodes = useMemo(() => graph.nodes.filter((n) => !n.mergedInto && n.status !== "archived"), [graph]);
+	const archived = useMemo(() => graph.nodes.filter((n) => !n.mergedInto && n.status === "archived").sort((a, b) => a.title.localeCompare(b.title)), [graph]);
 	const kids = useMemo(() => {
 		const m = new Map<string | null, GraphNode[]>();
 		const ids = new Set(nodes.map((n) => n.id));
@@ -20,7 +25,7 @@ export function TreeView({ graph, onOpen, active, showArchived }: { graph: Graph
 	}, [nodes]);
 
 	const f = filter.trim().toLowerCase();
-	const matches = f ? nodes.filter((n) => `${n.slug} ${n.title} ${n.l0 ?? ""}`.toLowerCase().includes(f)) : undefined;
+	const matches = f ? [...nodes, ...archived].filter((n) => `${n.slug} ${n.title} ${n.l0 ?? ""}`.toLowerCase().includes(f)) : undefined;
 
 	const row = (n: GraphNode, depth: number) => {
 		const children = kids.get(n.id) ?? [];
@@ -45,7 +50,6 @@ export function TreeView({ graph, onOpen, active, showArchived }: { graph: Graph
 					<span className="tree-label" onClick={() => onOpen(n.slug)}>
 						{n.title}
 						{n.private && <span className="lock" title="private: only your private model">🔒</span>}
-						{n.claudeSessions > 0 && <span className="badge" title="has Claude Code sessions">CC</span>}
 					</span>
 				</div>
 				{!isClosed && children.map((c) => row(c, depth + 1))}
@@ -67,7 +71,22 @@ export function TreeView({ graph, onOpen, active, showArchived }: { graph: Graph
 							</div>
 						))
 					: (kids.get(null) ?? []).map((n) => row(n, 0))}
-				{!nodes.length && <div className="empty small">No nodes yet. The hub imports your sessions on the first start.</div>}
+				{!f && archived.length > 0 && (
+					<>
+						<div className="tree-row tree-group" onClick={() => setArchivedOpen((o) => !o)} style={{ paddingLeft: 8 }}>
+							<span className="twisty">{archivedOpen ? "▾" : "▸"}</span>
+							<span className="tree-label muted">Archived ({archived.length})</span>
+						</div>
+						{archivedOpen &&
+							archived.map((n) => (
+								<div key={n.id} className={`tree-row st-archived ${active === n.slug ? "active" : ""}`} style={{ paddingLeft: 22 }} onClick={() => onOpen(n.slug)}>
+									<span className="dot" style={{ background: KIND_COLORS[n.kind] ?? "#9aa4b2" }} />
+									<span className="tree-label">{n.title}</span>
+								</div>
+							))}
+					</>
+				)}
+				{!nodes.length && !archived.length && <div className="empty small">No nodes yet. The hub imports your sessions on the first start.</div>}
 			</div>
 		</div>
 	);

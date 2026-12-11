@@ -43,6 +43,7 @@ export interface TranscriptLine {
 export interface SessionRef {
 	path: string;
 	tool: "pi" | "claude";
+	sessionId: string | null;
 	title: string | null;
 	updated: string | null;
 	messages: number;
@@ -63,7 +64,7 @@ export interface NodeDetail {
 	slug: string;
 	title: string;
 	kind: string;
-	status: string;
+	status: "active" | "dormant" | "archived";
 	private: boolean;
 	cwd: string | null;
 	filesRoot: string | null;
@@ -92,10 +93,34 @@ export interface UiRequest {
 	notifyType?: "info" | "warning" | "error";
 }
 
+/** A Claude Code job (core/claude/jobs.ts JobInfo). */
+export interface JobInfo {
+	id: string;
+	node: string;
+	state: "queued" | "running" | "done" | "failed" | "aborted";
+	origin: "hub" | "gui";
+	sessionId?: string;
+	resumes: boolean;
+	lane: string;
+	position: number;
+	after: string[];
+	brief: string;
+	permissionMode: string;
+	createdAt: number;
+	startedAt?: number;
+	endedAt?: number;
+	progress: string;
+	tools: number;
+	costUsd?: number;
+	error?: string;
+	abortedBy?: "hub" | "user";
+}
+
 export type GuiEvent =
-	| { type: "stream"; target: "node" | "claude"; slug: string; text: string; tool?: string }
-	| { type: "done"; target: "node" | "claude"; slug: string; error?: string; text?: string }
-	| { type: "view"; title: string; lines: string[]; level?: string };
+	| { type: "stream"; target: "node"; slug: string; text: string; tool?: string }
+	| { type: "done"; target: "node"; slug: string; error?: string; text?: string }
+	| { type: "view"; title: string; lines: string[]; level?: string }
+	| { type: "jobs"; jobs: JobInfo[] };
 
 export type ServerMessage =
 	| { type: "pi"; record: { type: string; [k: string]: unknown } }

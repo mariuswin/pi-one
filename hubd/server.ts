@@ -181,7 +181,7 @@ function nodeJson(graph: GraphStore, slug: string) {
 		parent: n.parent_id ? graph.getNode(n.parent_id)?.slug : null,
 		children: graph.children(n.id).map((c) => c.slug),
 		transcript: live,
-		sessions: graph.sessionSources(n.id).map((s) => ({ path: s.path, tool: s.tool, title: s.title ?? s.first_prompt, updated: s.updated_at, messages: s.messages, live: s.adopted === 1 })),
+		sessions: graph.sessionSources(n.id).map((s) => ({ path: s.path, tool: s.tool, sessionId: s.session_id ?? null, title: s.title ?? s.first_prompt, updated: s.updated_at, messages: s.messages, live: s.adopted === 1 })),
 		changes: graph.lifecycleEvents({ nodeId: n.id, includeUndone: true, limit: 20 }).map((e) => ({ id: e.id, at: e.at, text: describeEvent(graph, e), undone: !!e.undone_at })),
 	};
 }
@@ -223,6 +223,8 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 	const clients = new Set<WebSocket>();
 	/** Open dialogs, re-sent to clients that connect later. */
 	const dialogs = new Map<string, PiRecord>();
+	/** The latest Claude Code job list, re-sent to clients that connect later. */
+	let jobs: ClientMessage | undefined;
 	const broadcast = (m: ClientMessage) => {
 		const s = JSON.stringify(m);
 		for (const c of clients) if (c.readyState === WebSocket.OPEN) c.send(s);
@@ -371,6 +373,7 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 			clients.add(ws);
 			ws.on("close", () => clients.delete(ws));
 			for (const d of dialogs.values()) ws.send(JSON.stringify({ type: "ui", request: d } satisfies ClientMessage));
+			if (jobs) ws.send(JSON.stringify(jobs));
 		});
 	});
 
@@ -399,10 +402,13 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 		pi.on("record", (rec) => {
 			if (rec.type === "extension_ui_request" && DIALOGS.has(String(rec.method))) dialogs.set(String(rec.id), rec);
 			const m = toClient(rec);
+			// The newest Claude Code job list, for pages that connect later.
+			if (m?.type === "gui" && m.event.type === "jobs") jobs = m;
 			if (m) broadcast(m);
 		});
 		pi.on("exit", ({ code, stderr }) => {
 			dialogs.clear();
+			jobs = undefined;
 			broadcast({ type: "pi_exit", code, stderr: stderr.slice(-4000) });
 		});
 	};

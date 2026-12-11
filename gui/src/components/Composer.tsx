@@ -13,6 +13,7 @@ export function Composer({
 	onSend,
 	onStop,
 	extra,
+	above,
 	sendWhileBusy,
 }: {
 	busy: boolean;
@@ -20,6 +21,8 @@ export function Composer({
 	onSend: (text: string) => Promise<void>;
 	onStop: () => void;
 	extra?: ReactNode;
+	/** Shown above the input card, in the same column (e.g. the Claude Code jobs). */
+	above?: ReactNode;
 	sendWhileBusy?: boolean;
 }) {
 	const [input, setInput] = useState("");
@@ -59,6 +62,7 @@ export function Composer({
 
 	return (
 		<div className="composer-dock">
+			{above}
 			{error && <div className="error-bar composer-error">{error}</div>}
 			<div className="composer">
 				<textarea

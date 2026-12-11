@@ -16,12 +16,11 @@ const HUB: Tab = { id: "hub", kind: "hub" };
 
 export function App() {
 	const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [], vaults: [] });
-	const [tabs, setTabs] = useState<Tab[]>([HUB, { id: "graph", kind: "graph" }]);
+	const [tabs, setTabs] = useState<Tab[]>([HUB]);
 	const [active, setActive] = useState("hub");
 	const [dirty, setDirty] = useState<Set<string>>(new Set());
 	const [pi, setPi] = useState<{ running: boolean; error: string | null }>({ running: true, error: null });
 	const [online, setOnline] = useState(true);
-	const [showArchived, setShowArchived] = useState(false);
 
 	const loadGraph = useCallback(() => {
 		api.graph().then(setGraph).catch(() => undefined);
@@ -108,17 +107,15 @@ export function App() {
 		<div className="app">
 			<aside className="sidebar">
 				<div className="brand">pi-one</div>
-				<div className="side-actions">
-					<button onClick={() => setActive("hub")}>Hub</button>
-					<button onClick={() => open({ id: "graph", kind: "graph" })}>Graph</button>
-					<button onClick={() => open({ id: "docs", kind: "docs" })}>Docs</button>
-					<button onClick={() => open({ id: "changes", kind: "changes" })}>Changes</button>
-				</div>
-				<TreeView graph={graph} onOpen={openNode} active={activeSlug} showArchived={showArchived} />
+				<nav className="side-nav">
+					{(["graph", "docs", "changes"] as const).map((k) => (
+						<button key={k} className={active === k ? "active" : ""} onClick={() => open({ id: k, kind: k })}>
+							{k === "graph" ? "Graph" : k === "docs" ? "Docs" : "Changes"}
+						</button>
+					))}
+				</nav>
+				<TreeView graph={graph} onOpen={openNode} active={activeSlug} />
 				<div className="side-foot">
-					<label className="check">
-						<input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> show archived
-					</label>
 					<ZoomControl />
 				</div>
 			</aside>
@@ -165,10 +162,10 @@ export function App() {
 					{tabs.map((t) => (
 						<section key={t.id} className="pane" hidden={t.id !== active}>
 							{t.kind === "hub" && <HubChat onOpenNode={openNode} />}
-							{t.kind === "graph" && <GraphView graph={graph} onOpen={openNode} showArchived={showArchived} visible={t.id === active} />}
+							{t.kind === "graph" && <GraphView graph={graph} onOpen={openNode} visible={t.id === active} />}
 							{t.kind === "changes" && <ChangesView />}
 							{t.kind === "docs" && <DocsView graph={graph} onOpenFile={openFile} />}
-							{t.kind === "node" && <NodeView slug={t.slug} onOpenFile={openFile} onOpenNode={openNode} />}
+							{t.kind === "node" && <NodeView slug={t.slug} onOpenNode={openNode} />}
 							{t.kind === "file" && (
 								<DocView
 									path={t.path}
@@ -187,7 +184,7 @@ export function App() {
 					))}
 				</div>
 			</main>
-			<Dialogs />
+			<Dialogs toasts={active !== "hub"} />
 		</div>
 	);
 }

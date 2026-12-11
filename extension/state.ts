@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ResultInbox } from "../core/claude/jobs.ts";
 import { Hub } from "../core/hub.ts";
 import type { NodeRow } from "../core/graph/types.ts";
 import { logEvent } from "../core/log.ts";
@@ -37,8 +38,10 @@ export class HubState {
 	timers: NodeJS.Timeout[] = [];
 	/** Nodes open in GUI tabs (hubd): protected from the session management like the focus. */
 	guiOpen = new Set<string>();
-	/** A running /claude command (GUI). */
-	claudeRun: AbortController | undefined;
+	/** Hands finished Claude Code jobs of the hub back to the hub conversation. */
+	inbox: ResultInbox | undefined;
+	/** A hub run (agent_start … agent_settled) is in progress. */
+	streaming = false;
 	/** Releases the single-hub lock. */
 	releaseLock: (() => void) | undefined;
 
@@ -72,7 +75,8 @@ export class HubState {
 		const h = this.hub;
 		this.hub = undefined;
 		this.mode = "off";
-		this.claudeRun?.abort();
+		this.inbox?.dispose();
+		this.inbox = undefined;
 		await h?.dispose();
 		this.releaseLock?.();
 		this.releaseLock = undefined;

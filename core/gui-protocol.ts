@@ -4,7 +4,11 @@
  */
 export const GUI_WIDGET = "pi-one-gui";
 
+import type { JobInfo } from "./claude/jobs.ts";
+
 export type GuiEvent =
-	| { type: "stream"; target: "node" | "claude"; slug: string; text: string; tool?: string }
-	| { type: "done"; target: "node" | "claude"; slug: string; error?: string; text?: string }
-	| { type: "view"; title: string; lines: string[]; level?: string };
+	| { type: "stream"; target: "node"; slug: string; text: string; tool?: string }
+	| { type: "done"; target: "node"; slug: string; error?: string; text?: string }
+	| { type: "view"; title: string; lines: string[]; level?: string }
+	/** All Claude Code jobs (active and recently finished), sent whenever one changes. */
+	| { type: "jobs"; jobs: JobInfo[] };

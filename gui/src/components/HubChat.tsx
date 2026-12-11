@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type ContentBlock, type HubMessage, onServer, textOf } from "../api";
+import { api, type ContentBlock, type HubMessage, type JobInfo, onServer, textOf } from "../api";
+import { jobStatus, useJobs } from "../jobs";
 import { Composer } from "./Composer";
-import { Notice, type NoticeLevel, ToolChip, ToolRow, type ToolState, Turn } from "./ChatParts";
+import { JobDock, Notice, type NoticeLevel, ReplyCard, ToolChip, ToolRow, type ToolState, Turn } from "./ChatParts";
 import { Markdown } from "./Markdown";
 
 /** One short line per tool call of the hub ("asked offrace", "Claude Code in pi-one"). */
@@ -89,6 +90,7 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 	const [error, setError] = useState<string>();
 	const [model, setModel] = useState<string>();
 	const end = useRef<HTMLDivElement>(null);
+	const jobs = useJobs();
 
 	const reload = useCallback(() => {
 		api.hubMessages()
@@ -165,15 +167,10 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 	const items = timeline(messages, notices);
 	return (
 		<div className="chat">
-			<div className="chat-head">
-				<span className="title">Hub</span>
-				{model && <span className="muted small">{model}</span>}
-				{busy && <span className="pill working">working</span>}
-			</div>
 			<div className="chat-log">
 				{messages.length === 0 && !draft && <div className="empty">Talk to the hub: it knows all your sessions, asks them, opens them and delegates work.</div>}
 				{items.map((it, i) => (
-					<ItemView key={i} it={it} running={running} onOpenNode={onOpenNode} />
+					<ItemView key={i} it={it} running={running} jobs={jobs} onOpenNode={onOpenNode} />
 				))}
 				{draft && (draft.text || !running.size) && (
 					<Turn role="hub" label="Hub" live continued={items.at(-1)?.kind === "hub" && messages.at(-1)?.role !== "user"}>
@@ -186,17 +183,19 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 			<Composer
 				busy={busy}
 				sendWhileBusy
-				placeholder={busy ? "The hub is working — your message is queued" : "Message the hub (Enter sends, Shift+Enter new line, /commands work too)"}
+				placeholder={busy ? "Message the hub (it answers after its current reply)" : "Message the hub"}
 				onSend={async (text) => {
 					await api.prompt(text, busy ? "followUp" : undefined);
 				}}
 				onStop={() => void api.abort()}
+				above={<JobDock jobs={jobs} onOpenNode={onOpenNode} />}
+				extra={model && <span className="composer-model" title="Model of the hub">{model}</span>}
 			/>
 		</div>
 	);
 }
 
-function ItemView({ it, running, onOpenNode }: { it: Item; running: ReadonlySet<string>; onOpenNode: (slug: string) => void }) {
+function ItemView({ it, running, jobs, onOpenNode }: { it: Item; running: ReadonlySet<string>; jobs: JobInfo[]; onOpenNode: (slug: string) => void }) {
 	switch (it.kind) {
 		case "user": {
 			const text = textOf(it.m.content);
@@ -207,7 +206,7 @@ function ItemView({ it, running, onOpenNode }: { it: Item; running: ReadonlySet<
 			) : null;
 		}
 		case "hub":
-			return <HubTurn ms={it.ms} running={running} />;
+			return <HubTurn ms={it.ms} running={running} jobs={jobs} />;
 		case "notice": {
 			const n = it.n;
 			return (
@@ -221,10 +220,17 @@ function ItemView({ it, running, onOpenNode }: { it: Item; running: ReadonlySet<
 	}
 }
 
+const BLANK = "\n\n";
 const toolCalls = (m: HubMessage) => (Array.isArray(m.content) ? (m.content as ContentBlock[]) : []).filter((b) => b.type === "toolCall");
 
+/** The job a claude_code call dispatched (from its tool result), with its live state when known. */
+function jobOf(r: HubMessage | undefined, jobs: JobInfo[]): JobInfo | undefined {
+	const sent = r?.details?.job as JobInfo | undefined;
+	return sent ? (jobs.find((j) => j.id === sent.id) ?? sent) : undefined;
+}
+
 /** One hub turn: per assistant message its tool calls (outcome from pi's tool results, matched by id), then its text. */
-function HubTurn({ ms, running }: { ms: HubMessage[]; running: ReadonlySet<string> }) {
+function HubTurn({ ms, running, jobs }: { ms: HubMessage[]; running: ReadonlySet<string>; jobs: JobInfo[] }) {
 	const results = new Map(ms.filter((m) => m.role === "toolResult" && m.toolCallId).map((m) => [m.toolCallId!, m]));
 	const shown = ms.filter((m) => m.role === "assistant" && (textOf(m.content) || toolCalls(m).length || m.stopReason === "error"));
 	if (!shown.length) return null;
@@ -239,8 +245,15 @@ function HubTurn({ ms, running }: { ms: HubMessage[]; running: ReadonlySet<strin
 							<ToolRow>
 								{calls.map((c, j) => {
 									const r = c.id ? results.get(c.id) : undefined;
-									const state: ToolState = r ? (r.isError ? "error" : "ok") : c.id && running.has(c.id) ? "running" : "ok";
-									return <ToolChip key={j} label={describeTool(c.name ?? "tool", c.arguments)} state={state} ms={r?.durationMs} />;
+									let state: ToolState = r ? (r.isError ? "error" : "ok") : c.id && running.has(c.id) ? "running" : "ok";
+									let label = describeTool(c.name ?? "tool", c.arguments);
+									// A delegation is acknowledged at once; the chip follows the job it started.
+									const job = c.name === "claude_code" && !r?.isError ? jobOf(r, jobs) : undefined;
+									if (job) {
+										label = `${label} · ${job.id} ${jobStatus(job)}`;
+										state = job.state === "running" ? "running" : job.state === "queued" ? "queued" : job.state === "done" ? "ok" : job.state === "aborted" ? "cancelled" : "error";
+									}
+									return <ToolChip key={j} label={label} state={state} ms={job ? undefined : r?.durationMs} title={job?.brief} />;
 								})}
 							</ToolRow>
 						)}
@@ -258,18 +271,21 @@ function OtherMessage({ m, onOpenNode }: { m: HubMessage; onOpenNode: (slug: str
 		const slug = String(m.details?.slug ?? "node");
 		const prompt = String(m.details?.prompt ?? "");
 		return (
-			<details className="node-reply" open>
-				<summary>
-					<span className="who">◆ {slug}</span>
-					<button className="link" onClick={() => onOpenNode(slug)}>
-						open
-					</button>
-					{prompt && <span className="muted small ellipsis">{prompt.slice(0, 120)}</span>}
-				</summary>
-				<div className="node-reply-body">
-					<Markdown text={textOf(m.content)} />
-				</div>
-			</details>
+			<ReplyCard who={`◆ ${slug}`} meta={prompt.slice(0, 120)} onOpen={() => onOpenNode(slug)}>
+				<Markdown text={textOf(m.content)} />
+			</ReplyCard>
+		);
+	}
+	if (m.role === "custom" && m.customType === "hub-claude-result") {
+		const d = m.details as unknown as JobInfo | undefined;
+		// The message is "header, brief, blank line, answer"; the card shows the answer.
+		const body = textOf(m.content).split(BLANK).slice(1).join(BLANK);
+		const cost = d?.costUsd !== undefined ? ` · $${d.costUsd.toFixed(2)}` : "";
+		const meta = d ? `${d.id} · ${jobStatus(d)} · ${d.tools} tool call${d.tools === 1 ? "" : "s"}${cost} · ${d.brief}` : "";
+		return (
+			<ReplyCard who={`Claude Code · ${d?.node ?? "?"}`} meta={meta} state={d?.state} onOpen={d ? () => onOpenNode(d.node) : undefined}>
+				<Markdown text={body} />
+			</ReplyCard>
 		);
 	}
 	if (m.role === "compactionSummary" || m.role === "branchSummary") {

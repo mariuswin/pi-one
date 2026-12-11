@@ -15,7 +15,8 @@ import { Lifecycle } from "./lifecycle/lifecycle.ts";
 import { lifecycleTools } from "./lifecycle/tools.ts";
 import { applyImport, type ImportPlan, type ImportResult, readTranscript } from "./import/sessions.ts";
 import { pastSessionTools } from "./import/tools.ts";
-import { claudeCodeTool, nodeCreateTool } from "./claude/tools.ts";
+import { ClaudeJobs } from "./claude/jobs.ts";
+import { claudeCodeTool, claudeJobsTool, nodeCreateTool } from "./claude/tools.ts";
 import { privateByPath, tooBroad } from "./policy/access.ts";
 import { logEvent } from "./log.ts";
 import { notesTools } from "./notes/tools.ts";
@@ -77,6 +78,8 @@ export class Hub {
 	readonly views: TaskViews;
 	/** Automatic session management: summaries, split, compaction, dormant/archive, merge. */
 	readonly lifecycle: Lifecycle;
+	/** Claude Code delegations running in the background (queued per session, parallel across sessions). */
+	readonly claude: ClaudeJobs;
 	private modelRuntimePromise: Promise<ModelRuntime> | undefined;
 	/** Extra shared-tool providers (tasks, notes) registered by later modules. */
 	private readonly toolProviders: ((owner: NodeRow | undefined) => ToolDefinition[])[] = [];
@@ -89,11 +92,12 @@ export class Hub {
 		this.graph = new GraphStore(opts.graphPath ?? hubPaths.graph());
 		this.kinds = opts.kinds ?? loadKinds();
 		this.lifecycle = new Lifecycle(this);
+		this.claude = new ClaudeJobs(this);
 		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
 		this.addToolProvider((owner) => notesTools(this, owner));
 		this.addToolProvider((owner) => pastSessionTools(this, owner));
 		// Hub-only tools: act on the graph and delegate to Claude Code.
-		this.addToolProvider((owner) => (owner ? [] : [nodeCreateTool(this), claudeCodeTool(this), ...lifecycleTools(this)]));
+		this.addToolProvider((owner) => (owner ? [] : [nodeCreateTool(this), claudeCodeTool(this), claudeJobsTool(this), ...lifecycleTools(this)]));
 		this.rules = new RuleEngine(this.graph, () => this.tasks(), opts.rulePackDirs);
 		this.views = new TaskViews(this.graph, () => this.tasks());
 		// Rule triggers: completed tasks and property changes re-derive tasks of nodes with rule packs.
@@ -306,6 +310,7 @@ export class Hub {
 
 	dispose(): Promise<void> | void {
 		this.views.stop();
+		this.claude.dispose();
 		const done = this.runtime?.disposeAll();
 		return Promise.resolve(done).finally(() => this.graph.close());
 	}

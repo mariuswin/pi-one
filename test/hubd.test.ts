@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -121,13 +122,15 @@ describe("hubd http", () => {
 		writeFileSync(join(proj, "note.md"), "old");
 		g.createNode({ kind: "coding", title: "Proj", cwd: proj });
 		const hubd = createHubd({ graph: g, pi: () => undefined, token: "t0k3n", staticDir: join(l.root, "no-dist"), restartPi: async () => "no pi", piError: () => "no pi" });
+		const fakePi = new EventEmitter();
+		hubd.attachPi(fakePi as never);
 		await new Promise<void>((r) => hubd.server.listen(0, "127.0.0.1", r));
 		const port = (hubd.server.address() as AddressInfo).port;
 		close = () => new Promise((r) => hubd.server.close(() => r()));
 		const base = `http://127.0.0.1:${port}`;
 		const call = (path: string, init: RequestInit & { headers?: Record<string, string> } = {}) =>
 			fetch(base + path, { ...init, redirect: "manual", headers: { authorization: "Bearer t0k3n", ...init.headers } });
-		return { base, call, proj, port };
+		return { base, call, proj, port, fakePi };
 	}
 
 	it("needs the token, the right host and the right origin", async () => {
@@ -157,6 +160,21 @@ describe("hubd http", () => {
 		// A page from another origin cannot post commands.
 		const post = await call("/api/command", { method: "POST", body: JSON.stringify({ text: "/graph" }), headers: { origin: "http://evil.example", "content-type": "application/json" } });
 		expect(post.status).toBe(403);
+	});
+
+	it("replays the latest Claude Code job list to pages that connect later", async () => {
+		const { port, fakePi } = await start();
+		const jobsLine = (state: string) => ({ type: "extension_ui_request", id: "w", method: "setWidget", widgetKey: "pi-one-gui", widgetLines: [JSON.stringify({ type: "jobs", jobs: [{ id: "cc-1", state }] })] });
+		fakePi.emit("record", jobsLine("running"));
+		fakePi.emit("record", jobsLine("done"));
+		const { WebSocket } = await import("ws");
+		const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { authorization: "Bearer t0k3n", origin: `http://127.0.0.1:${port}` } });
+		const first = await new Promise<string>((resolve, reject) => {
+			ws.once("message", (d) => resolve(String(d)));
+			ws.once("error", reject);
+		});
+		ws.close();
+		expect(JSON.parse(first)).toEqual({ type: "gui", event: { type: "jobs", jobs: [{ id: "cc-1", state: "done" }] } });
 	});
 
 	it("stores the GUI zoom in the hub folder, clamped", async () => {

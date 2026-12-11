@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { type ClaudeJob, resultMessage } from "../core/claude/jobs.ts";
 import { Hub } from "../core/hub.ts";
 import { findBwrap } from "../core/policy/sandbox.ts";
 import { fauxRuntime, tempLayout } from "./helpers.ts";
@@ -38,16 +39,27 @@ describe.skipIf(!findBwrap())("claude_code tool", () => {
 				((await tool(name).execute("1", params, undefined, undefined, {} as never)).content[0] as { text: string }).text;
 
 			expect(await run("node_create", { title: "Repo", cwd: repo })).toMatch(/Created node repo \(general in /);
-			const updates: string[] = [];
-			const first = await tool("claude_code").execute("1", { node: "repo", prompt: "do it" }, undefined, (u) => updates.push(JSON.stringify(u)), {} as never);
-			expect((first.content[0] as { text: string }).text).toMatch(/session s-1 · 1 tool calls · \$0\.010\]\n\nAll done in s-1/);
-			expect(updates.join()).toContain("Bash ls");
-			expect(await run("claude_code", { node: "repo", prompt: "next" })).toContain("All done in s-2");
+			// claude_code returns at once; the result comes with the job's `finished` event.
+			const done = () => new Promise<ClaudeJob>((r) => hub.claude.events.once("finished", r));
+			const progress: string[] = [];
+			hub.claude.events.on("changed", () => progress.push(...hub.claude.snapshot().map((j) => j.progress)));
+			let finished = done();
+			expect(await run("claude_code", { node: "repo", prompt: "do it" })).toMatch(/^Dispatched cc-1 .*running now in a new session/);
+			const first = await finished;
+			expect(resultMessage(first)).toMatch(/session s-1 · done · 1 tool calls · \$0\.010\]\nBrief: do it\n\nAll done in s-1/);
+			expect(progress.join()).toContain("Bash ls");
+			// The session is listed under the node, and the next job continues it.
+			expect(hub.graph.sessionSources(hub.graph.requireSlug("repo").id).map((s) => s.session_id)).toContain("s-1");
+			finished = done();
+			await run("claude_code", { node: "repo", prompt: "next" });
+			expect((await finished).text).toContain("All done in s-2");
 			const args = readFileSync(join(repo, ".claude-args"), "utf8").trim().split("\n");
 			expect(args[0]).not.toContain("--resume");
 			expect(args[1]).toContain("--resume s-1");
 			expect(args[1]).toContain("--permission-mode auto");
-			expect(await run("claude_code", { node: "repo", prompt: "fresh", new_session: true })).toContain("s-3");
+			finished = done();
+			await run("claude_code", { node: "repo", prompt: "fresh", new_session: true });
+			expect((await finished).text).toContain("s-3");
 			expect(readFileSync(join(repo, ".claude-args"), "utf8").trim().split("\n")[2]).not.toContain("--resume");
 
 			hub.createNode({ kind: "general", title: "Diary", private: true });

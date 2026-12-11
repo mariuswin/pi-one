@@ -19,7 +19,7 @@ export function MarkdownEditor({
 }: {
 	path: string;
 	onDirty?: (dirty: boolean) => void;
-	/** Back to the reading view (offered while nothing is unsaved). */
+	/** Back to the reading view (asks before it drops unsaved changes). */
 	onRead?: () => void;
 	/** Where to scroll after loading, as a share of the scrollable height (keeps the reader's place). */
 	scrollRatio?: number;
@@ -143,18 +143,23 @@ export function MarkdownEditor({
 				<span className="path" title={path}>
 					{path}
 				</span>
-				{state === "missing" && <span className="pill">new file</span>}
-				{dirty && <span className="pill working">unsaved</span>}
+				{state === "missing" && <span className="muted small">new file</span>}
+				{dirty && <span className="muted small">· unsaved</span>}
 				{message && <span className="muted small">{message}</span>}
 				<span className="spacer" />
-				<button onClick={() => void load()} title="Discard changes and load the file again">
-					Reload
-				</button>
-				<button className="primary" onClick={() => void save()} disabled={!dirty && state !== "missing"}>
-					Save (Ctrl+S)
+				<button className="primary" onClick={() => void save()} disabled={!dirty && state !== "missing"} title="Save (Ctrl+S)">
+					Save
 				</button>
 				{onRead && (
-					<button onClick={onRead} disabled={dirty || state === "missing"} title={dirty ? "Save or reload first" : "Back to the reading view"}>
+					<button
+						onClick={() => {
+							if (dirty && !window.confirm("Discard the unsaved changes and go back to reading?")) return;
+							mark(false);
+							onRead();
+						}}
+						disabled={state === "missing" && !dirty}
+						title="Back to the reading view"
+					>
 						Done
 					</button>
 				)}

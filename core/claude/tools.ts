@@ -5,99 +5,98 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Hub } from "../hub.ts";
-import { readClaudeSession } from "../import/sessions.ts";
-import { logEvent } from "../log.ts";
-import { nodeAccess } from "../policy/access.ts";
 import { ok, ToolRuleError } from "../tools.ts";
-import { type ClaudePermissionMode, claudeSessionFile, runClaudeCode } from "./code.ts";
+import type { ClaudePermissionMode } from "./code.ts";
+import type { JobInfo } from "./jobs.ts";
 
-/** Hub tool: delegate work in a node's folder to Claude Code (headless, sandboxed). */
+/** Hub tool: delegate work in a node's folder to Claude Code. Returns at once; the result comes later as a message. */
 export function claudeCodeTool(hub: Hub): ToolDefinition {
 	return {
 		name: "claude_code",
 		label: "Claude Code",
 		description:
 			"Delegate a task to Claude Code, running headless in the folder of a node (sandboxed like the node). " +
-			"By default it continues the node's latest Claude Code session, so earlier context is kept. " +
-			"Returns Claude Code's final answer. Not allowed for private nodes (Claude Code is an external model). " +
-			"Read the delegate-to-claude-code skill before writing the prompt.",
-		promptSnippet: "Delegate coding work in a node's folder to Claude Code",
+			"Non-blocking: it returns at once with the job id and whether the job runs now or waits in a queue. " +
+			"The final answer arrives later as a message \"[Claude Code result · <job> …]\" in this conversation. " +
+			"By default the job continues the node's Claude Code session; if that session is busy, the job queues behind it (serial, context kept). " +
+			"session \"new\" starts a fresh session that works right away, in parallel. " +
+			"Not allowed for private nodes (Claude Code is an external model). Read the delegate-to-claude-code skill before writing the prompt.",
+		promptSnippet: "Delegate coding work in a node's folder to Claude Code (runs in the background)",
 		promptGuidelines: [
 			"Use claude_code for substantial coding work in a project (implementing, debugging, refactoring, reviewing), with a self-contained brief.",
+			"claude_code returns immediately: tell the user the job id and whether it runs or is queued, then stay available. Do not wait or poll; the result arrives as a message.",
+			"Several delegations are fine: related follow-ups queue onto the same session; independent work can use session \"new\" to run in parallel.",
 			"Never put content from private nodes or private folders into a claude_code prompt.",
 		],
 		parameters: Type.Object({
 			node: Type.String({ description: "Slug of the node whose folder Claude Code works in" }),
 			prompt: Type.String({ description: "The complete brief for Claude Code" }),
-			new_session: Type.Optional(Type.Boolean({ description: "Start a fresh Claude Code session instead of continuing the latest one" })),
+			session: Type.Optional(
+				Type.String({
+					description:
+						'"continue" (default): the node\'s current Claude Code session, queued behind its running job if any; "new": a fresh session that starts now; or a session id (first 8 characters suffice) to continue that session',
+				}),
+			),
+			new_session: Type.Optional(Type.Boolean({ description: 'Same as session "new"' })),
 			model: Type.Optional(Type.String({ description: "Claude Code model alias or id, e.g. opus, sonnet, haiku (default: Claude Code's setting)" })),
 			permission_mode: Type.Optional(
 				StringEnum(["auto", "acceptEdits", "plan"] as const, { description: "auto (default): Claude Code decides with its safety checks; plan: read-only planning" }),
 			),
 		}),
-		async execute(_id, params, signal, onUpdate) {
-			const p = params as { node: string; prompt: string; new_session?: boolean; model?: string; permission_mode?: ClaudePermissionMode };
+		async execute(_id, params) {
+			const p = params as { node: string; prompt: string; session?: string; new_session?: boolean; model?: string; permission_mode?: ClaudePermissionMode };
 			const node = hub.graph.requireSlug(p.node);
-			if (hub.graph.isPrivate(node.id)) {
-				throw new ToolRuleError("private-node", `Node "${node.slug}" is private; Claude Code is an external model. Work on it with the node itself (/focus ${node.slug}).`);
-			}
-			if (node.status === "archived") throw new ToolRuleError("no-focus-archived", `Node "${node.slug}" is archived.`);
-			const access = nodeAccess(hub.graph, node);
-			const previous = p.new_session ? undefined : (hub.graph.sessionSources(node.id).find((s) => s.tool === "claude" && s.session_id)?.session_id ?? undefined);
-			let progress = `Claude Code in ${node.slug}${previous ? ` (continuing ${previous.slice(0, 8)})` : " (new session)"} …`;
-			const update = (line: string) => {
-				progress = `${progress.split("\n").slice(-12).join("\n")}\n${line}`;
-				onUpdate?.({ content: [{ type: "text", text: progress }], details: {} });
-			};
-			const started = Date.now();
-			const r = await runClaudeCode({
+			const { job, ahead, waitingForSlot } = hub.claude.dispatch({
+				node,
 				prompt: p.prompt,
-				cwd: access.root,
-				access,
-				resume: previous,
+				session: p.new_session ? "new" : p.session,
 				model: p.model,
 				permissionMode: p.permission_mode,
-				signal,
-				onEvent: (e) => {
-					if (e.type === "tool") update(`⚙ ${e.name} ${e.detail ?? ""}`);
-					else if (e.type === "text") update(e.text.split("\n")[0]!.slice(0, 160));
-				},
+				origin: "hub",
 			});
-			if (r.sessionId) {
-				const file = claudeSessionFile(r.sessionId);
-				const info = file ? readClaudeSession(file)?.info : undefined;
-				if (file) {
-					hub.graph.addSessionSource({
-						path: file,
-						tool: "claude",
-						session_id: r.sessionId,
-						node_id: node.id,
-						cwd: access.root,
-						title: info?.title ?? null,
-						first_prompt: info?.firstPrompt ?? p.prompt.slice(0, 200),
-						started_at: info?.startedAt ?? null,
-						updated_at: new Date().toISOString(),
-						messages: info?.messages ?? 0,
-						adopted: 1,
-					});
-				}
+			return ok(ackText(hub.claude.info(job), ahead.map((j) => hub.claude.info(j)), waitingForSlot, hub.claude.maxParallel), { job: hub.claude.info(job) });
+		},
+	};
+}
+
+/** What the hub model reads after a dispatch. */
+export function ackText(job: JobInfo, ahead: JobInfo[], waitingForSlot: boolean, limit: number): string {
+	const session = job.sessionId ? `session ${job.sessionId.slice(0, 8)}` : "a new session";
+	let state: string;
+	if (job.state === "running") state = job.resumes && job.sessionId ? `running now, continuing ${session}` : "running now in a new session";
+	else if (ahead.length) {
+		const list = ahead.map((a) => `${a.id} ${a.state}`).join(", ");
+		state = `queued onto ${job.node}'s Claude Code ${job.sessionId ? session : "session"} behind ${ahead.length} job${ahead.length === 1 ? "" : "s"} (${list}); it starts when ${ahead.length === 1 ? "that one finishes" : "they finish"} and keeps their context`;
+	} else if (waitingForSlot) state = `waiting: ${limit} Claude Code jobs already run in parallel; it starts when one finishes`;
+	else state = job.state;
+	return (
+		`Dispatched ${job.id} to Claude Code in ${job.node}: ${state}. ` +
+		`Its answer arrives later as a message "[Claude Code result · ${job.id} …]". Do not wait for it: tell the user briefly and continue.`
+	);
+}
+
+/** Hub tool: list Claude Code jobs, or abort one. */
+export function claudeJobsTool(hub: Hub): ToolDefinition {
+	return {
+		name: "claude_jobs",
+		label: "Claude Code jobs",
+		description: "List the Claude Code jobs (running, queued, recently finished), or abort a queued or running one with `abort` (a job id, or \"all\").",
+		promptSnippet: "List or abort Claude Code jobs",
+		parameters: Type.Object({
+			abort: Type.Optional(Type.String({ description: 'Job id to abort, e.g. cc-3, or "all"' })),
+		}),
+		async execute(_id, params) {
+			const { abort } = params as { abort?: string };
+			if (abort) {
+				const n = abort === "all" ? hub.claude.abortAll("hub") : hub.claude.abort(abort, "hub") ? 1 : 0;
+				if (!n) throw new ToolRuleError("no-such-job", `No queued or running job "${abort}".`);
+				return ok(abort === "all" ? `Aborted ${n} job${n === 1 ? "" : "s"}.` : `Aborted ${abort}.`);
 			}
-			logEvent("routing", {
-				action: "claude_code",
-				node: node.slug,
-				session: r.sessionId ?? null,
-				resumed: !!previous,
-				costUsd: r.costUsd ?? null,
-				tools: r.tools.length,
-				error: r.isError,
-				aborted: r.aborted,
-				seconds: Math.round((Date.now() - started) / 1000),
-			});
-			const cost = r.costUsd !== undefined ? ` · $${r.costUsd.toFixed(3)}` : "";
-			const head = `[Claude Code · ${node.slug} · session ${r.sessionId?.slice(0, 8) ?? "?"} · ${r.tools.length} tool calls${cost}${r.aborted ? " · aborted" : ""}]`;
-			const text = r.text.length > 30_000 ? `${r.text.slice(0, 30_000)}\n[truncated]` : r.text;
-			if (r.isError && !r.aborted) throw new Error(`${head}\n${text}`);
-			return ok(`${head}\n\n${text}`, { sessionId: r.sessionId, costUsd: r.costUsd, tools: r.tools });
+			const jobs = hub.claude.snapshot();
+			if (!jobs.length) return ok("No Claude Code jobs.");
+			const line = (j: JobInfo) =>
+				`${j.id} · ${j.node} · ${j.state}${j.state === "queued" && j.after.length ? ` after ${j.after.at(-1)}` : ""} · session ${j.sessionId?.slice(0, 8) ?? "new"} · ${j.brief.slice(0, 80)}`;
+			return ok(jobs.map(line).join("\n"), { jobs });
 		},
 	};
 }

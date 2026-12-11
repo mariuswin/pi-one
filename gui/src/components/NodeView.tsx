@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type NodeDetail, onServer, type TranscriptLine } from "../api";
-import { type Role, ToolChip, ToolRow, Turn } from "./ChatParts";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type JobInfo, type NodeDetail, onServer, type TranscriptLine } from "../api";
+import { isActive, jobStatus, useJobs } from "../jobs";
+import { JobDock, type Role, ToolChip, ToolRow, Turn } from "./ChatParts";
 import { Composer } from "./Composer";
 import { Markdown } from "./Markdown";
 
-type Sub = "chat" | "claude" | "files" | "info";
+type Sub = "chat" | "claude" | "info";
 
 interface Live {
 	text: string;
@@ -12,8 +13,8 @@ interface Live {
 	error?: string;
 }
 
-/** A node: its own conversation, its Claude Code sessions, its Markdown files and its history. */
-export function NodeView({ slug, onOpenFile, onOpenNode }: { slug: string; onOpenFile: (path: string) => void; onOpenNode: (slug: string) => void }) {
+/** A node: its own conversation, its Claude Code sessions and jobs, and its details. Its Markdown files are in Docs. */
+export function NodeView({ slug, onOpenNode }: { slug: string; onOpenNode: (slug: string) => void }) {
 	const [node, setNode] = useState<NodeDetail>();
 	const [error, setError] = useState<string>();
 	const [sub, setSub] = useState<Sub>("chat");
@@ -38,46 +39,49 @@ export function NodeView({ slug, onOpenFile, onOpenNode }: { slug: string; onOpe
 	if (error) return <div className="error-bar">{error}</div>;
 	if (!node) return <div className="muted pad">Loading…</div>;
 	const claude = node.sessions.filter((s) => s.tool === "claude");
-	const canClaude = !node.private;
+	const tabs: [Sub, string][] = [
+		["chat", "Session"],
+		...(!node.private || claude.length ? [["claude", "Claude Code"] as [Sub, string]] : []),
+		["info", "Info"],
+	];
 
 	return (
 		<div className="node">
 			<div className="node-head">
-				<div>
-					<span className="title">{node.title}</span> <span className="muted">{node.slug}</span>
-					<span className="pill">{node.kind}</span>
-					{node.private && <span className="pill private">private</span>}
-					{node.status !== "active" && <span className="pill">{node.status}</span>}
+				<div className="node-title">
+					<span className="title">{node.title}</span>
+					{node.private && (
+						<span className="lock" title="private: only your private model">
+							🔒
+						</span>
+					)}
+					<span className="muted small">{[node.slug !== node.title.toLowerCase() ? node.slug : "", node.status !== "active" ? node.status : ""].filter(Boolean).join(" · ")}</span>
 				</div>
-				{node.l0 && <div className="muted small">{node.l0}</div>}
-				<div className="tabs-inline">
-					{(["chat", "claude", "files", "info"] as Sub[])
-						.filter((s) => s !== "claude" || canClaude || claude.length)
-						.map((s) => (
-							<button key={s} className={sub === s ? "active" : ""} onClick={() => setSub(s)}>
-								{s === "chat" ? "Session" : s === "claude" ? `Claude Code${claude.length ? ` (${claude.length})` : ""}` : s === "files" ? "Files" : "Info"}
-							</button>
-						))}
-					{node.status !== "active" && <button onClick={() => void api.command(`/restore ${node.slug}`)}>Restore</button>}
+				{node.l0 && <div className="muted small node-l0">{node.l0}</div>}
+				<div className="subtabs" role="tablist">
+					{tabs.map(([s, label]) => (
+						<button key={s} role="tab" aria-selected={sub === s} className={sub === s ? "active" : ""} onClick={() => setSub(s)}>
+							{label}
+						</button>
+					))}
 				</div>
 			</div>
 			{sub === "chat" && <NodeChat node={node} reload={reload} />}
-			{sub === "claude" && <ClaudePanel node={node} reload={reload} />}
-			{sub === "files" && <FilesPanel slug={node.slug} onOpenFile={onOpenFile} />}
+			{sub === "claude" && <ClaudePanel node={node} reload={reload} onOpenNode={onOpenNode} />}
 			{sub === "info" && <InfoPanel node={node} onOpenNode={onOpenNode} />}
 		</div>
 	);
 }
 
-function Transcript({ lines, live, empty, who }: { lines: TranscriptLine[]; live?: Live; empty: string; who: { role: Role; label: string } }) {
+function Transcript({ lines, live, empty, who, tail }: { lines: TranscriptLine[]; live?: Live; empty: string; who: { role: Role; label: string }; tail?: ReactNode }) {
 	const end = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		const log = end.current?.parentElement;
 		if (log) log.scrollTop = log.scrollHeight;
-	}, [lines, live]);
+	}, [lines, live, tail]);
 	return (
 		<div className="chat-log">
-			{!lines.length && !live && <div className="empty">{empty}</div>}
+			{!lines.length && !live && !tail && <div className="empty">{empty}</div>}
 			{lines.map((l, i) =>
 				l.role === "user" ? (
 					<Turn key={i} role="user" label="Prompt" at={l.at}>
@@ -100,20 +104,21 @@ function Transcript({ lines, live, empty, who }: { lines: TranscriptLine[]; live
 					{live.error && <div className="error-bar inline">{live.error}</div>}
 				</Turn>
 			)}
+			{tail}
 			<div ref={end} />
 		</div>
 	);
 }
 
-/** Streams of one target (node or Claude Code) for this node, from the extension's GUI events. */
-function useLive(slug: string, target: "node" | "claude", onDone: () => void) {
+/** The node's own turn as the extension streams it. */
+function useLive(slug: string, onDone: () => void) {
 	const [live, setLive] = useState<Live>();
 	const done = useRef(onDone);
 	done.current = onDone;
 	useEffect(
 		() =>
 			onServer((m) => {
-				if (m.type !== "gui" || m.event.type === "view" || m.event.slug !== slug || m.event.target !== target) return;
+				if (m.type !== "gui" || (m.event.type !== "stream" && m.event.type !== "done") || m.event.slug !== slug) return;
 				const e = m.event;
 				if (e.type === "stream") setLive({ text: e.text, tool: e.tool });
 				else {
@@ -121,13 +126,13 @@ function useLive(slug: string, target: "node" | "claude", onDone: () => void) {
 					done.current();
 				}
 			}),
-		[slug, target],
+		[slug],
 	);
 	return [live, setLive] as const;
 }
 
 function NodeChat({ node, reload }: { node: NodeDetail; reload: () => void }) {
-	const [live, setLive] = useLive(node.slug, "node", reload);
+	const [live, setLive] = useLive(node.slug, reload);
 	const [pending, setPending] = useState<string>();
 	useEffect(() => {
 		if (!live) setPending(undefined);
@@ -138,7 +143,7 @@ function NodeChat({ node, reload }: { node: NodeDetail; reload: () => void }) {
 			<Transcript lines={lines} live={live} who={{ role: "node", label: `◆ ${node.slug}` }} empty="No conversation yet. Write the first message." />
 			<Composer
 				busy={!!live && !live.error}
-				placeholder={`Message ${node.slug} directly (its own session; the hub is not involved)`}
+				placeholder={`Message ${node.slug} (its own session)`}
 				onSend={async (t) => {
 					setPending(t);
 					setLive({ text: "" });
@@ -150,101 +155,111 @@ function NodeChat({ node, reload }: { node: NodeDetail; reload: () => void }) {
 	);
 }
 
-function ClaudePanel({ node, reload }: { node: NodeDetail; reload: () => void }) {
+const NEW = "";
+
+/**
+ * Claude Code in the node's folder: one session at a time in view (the newest by default, or a
+ * new one), its transcript, and the jobs that run or wait in it. Briefs never block: they queue
+ * behind the session's running job. Jobs are cancelled from the job list above the composer.
+ */
+function ClaudePanel({ node, reload, onOpenNode }: { node: NodeDetail; reload: () => void; onOpenNode: (slug: string) => void }) {
 	const sessions = node.sessions.filter((s) => s.tool === "claude");
-	const [selected, setSelected] = useState<string | undefined>(sessions[0]?.path);
+	const [selected, setSelected] = useState<string>(sessions[0]?.sessionId ?? NEW);
 	const [lines, setLines] = useState<TranscriptLine[]>([]);
-	const [fresh, setFresh] = useState(false);
-	const [pending, setPending] = useState<string>();
-	const load = useCallback((path?: string) => {
+	/** A job sent with "New session": the view follows it into the session it creates. */
+	const [follow, setFollow] = useState<string>();
+	const all = useJobs();
+	const jobs = useMemo(() => all.filter((j) => j.node === node.slug), [all, node.slug]);
+	const path = sessions.find((s) => s.sessionId === selected)?.path;
+
+	const load = useCallback(() => {
 		if (!path) return setLines([]);
 		api.transcript(path)
 			.then((t) => setLines(t.lines))
 			.catch(() => setLines([]));
-	}, []);
-	const [live, setLive] = useLive(node.slug, "claude", () => {
-		setPending(undefined);
+	}, [path]);
+	useEffect(load, [load]);
+
+	// A job that ended changed its session file: read it again (and the session list).
+	const ended = jobs.filter((j) => !isActive(j)).map((j) => j.id).join();
+	useEffect(() => {
+		if (!ended) return;
+		load();
 		reload();
-	});
-	useEffect(() => {
-		if (!selected && sessions[0]) setSelected(sessions[0].path);
-	}, [sessions, selected]);
-	// After a run, the newest session is the one that ran.
-	useEffect(() => {
-		if (!live && sessions[0] && sessions[0].path !== selected) setSelected(sessions[0].path);
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [node]);
-	useEffect(() => load(selected), [selected, load, node]);
+	}, [ended]);
+
+	useEffect(() => {
+		const j = follow ? all.find((x) => x.id === follow) : undefined;
+		if (j?.sessionId && sessions.some((s) => s.sessionId === j.sessionId)) {
+			setSelected(j.sessionId);
+			setFollow(undefined);
+		}
+	}, [all, follow, sessions]);
 
 	if (node.private) return <div className="pad muted">This node is private: Claude Code (an external model) is not used for it.</div>;
+	const here = jobs.filter((j) => isActive(j) && (selected === NEW ? !j.sessionId || j.id === follow : j.sessionId === selected));
 	return (
 		<div className="claude">
 			<div className="session-bar">
-				<select value={selected ?? ""} onChange={(e) => setSelected(e.target.value || undefined)}>
-					{!sessions.length && <option value="">no Claude Code session yet</option>}
+				<select value={selected} onChange={(e) => setSelected(e.target.value)} aria-label="Claude Code session">
+					<option value={NEW}>New session</option>
 					{sessions.map((s) => (
-						<option key={s.path} value={s.path}>
-							{(s.updated ?? "").slice(0, 16).replace("T", " ")} · {s.messages} msgs · {(s.title ?? "untitled").slice(0, 60)}
+						<option key={s.path} value={s.sessionId ?? s.path}>
+							{(s.updated ?? "").slice(0, 16).replace("T", " ")} · {(s.title ?? "untitled").slice(0, 60)}
 						</option>
 					))}
 				</select>
-				<span className="muted small">Runs headless in {node.cwd ?? "the node folder"}, in the node's sandbox.</span>
 			</div>
 			<div className="chat">
-				<Transcript lines={pending ? [...lines, { role: "user", text: pending }] : lines} live={live} who={{ role: "claude", label: "Claude Code" }} empty="Give Claude Code a task. It continues the newest session unless you tick “new session”." />
+				<Transcript
+					lines={lines}
+					who={{ role: "claude", label: "Claude Code" }}
+					empty={`Claude Code works headless in ${node.cwd ?? "the node folder"}, in the node's sandbox. Give it a brief.`}
+					tail={here.length ? here.map((j) => <JobTurns key={j.id} job={j} />) : undefined}
+				/>
 				<Composer
-					busy={!!live && !live.error}
-					placeholder="Brief for Claude Code: goal, context, what done means"
+					busy={false}
+					placeholder={selected === NEW ? "Brief for a new Claude Code session" : "Brief for Claude Code (queues behind a running job)"}
 					onSend={async (t) => {
-						setPending(t);
-						setLive({ text: "" });
-						await api.command(`/claude ${node.slug} ${fresh ? "--new " : ""}${t}`);
+						const before = new Set(all.map((j) => j.id));
+						await api.command(`/claude ${node.slug} ${selected === NEW ? "--new " : ""}${t}`);
+						if (selected === NEW) {
+							// The new job shows up with the next job list; follow it into its session.
+							const wait = onServer((m) => {
+								if (m.type !== "gui" || m.event.type !== "jobs") return;
+								const j = m.event.jobs.find((x) => !before.has(x.id) && x.node === node.slug);
+								if (j) {
+									setFollow(j.id);
+									wait();
+								}
+							});
+							setTimeout(wait, 5000);
+						}
 					}}
-					onStop={() => void api.command("/abort-node")}
-					extra={
-						<label className="check">
-							<input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} /> new session
-						</label>
-					}
+					onStop={() => undefined}
+					above={<JobDock jobs={jobs} hideNode />}
 				/>
 			</div>
 		</div>
 	);
 }
 
-function FilesPanel({ slug, onOpenFile }: { slug: string; onOpenFile: (path: string) => void }) {
-	const [data, setData] = useState<{ root: string | null; files: { path: string; rel: string; mtime: string }[] }>();
-	const [filter, setFilter] = useState("");
-	useEffect(() => {
-		api.nodeFiles(slug).then(setData).catch(() => setData({ root: null, files: [] }));
-	}, [slug]);
-	if (!data) return <div className="pad muted">Loading…</div>;
-	if (!data.root) return <div className="pad muted">This node has no folder of its own.</div>;
-	const f = filter.toLowerCase();
+/** A job in the transcript: its brief (as a prompt), then its live activity or its place in the queue. */
+function JobTurns({ job }: { job: JobInfo }) {
+	const lines = job.progress ? job.progress.split("\n").slice(-6) : [];
 	return (
-		<div className="files pad">
-			<div className="files-bar">
-				<input className="search" placeholder="Filter…" value={filter} onChange={(e) => setFilter(e.target.value)} />
-				<button
-					onClick={() => {
-						const name = window.prompt("New note (path below the node folder):", "notes/new-note.md");
-						if (name) onOpenFile(`${data.root}/${name.replace(/^\/+/, "").replace(/(\.md)?$/, ".md")}`);
-					}}
-				>
-					New note
-				</button>
-			</div>
-			<div className="muted small">{data.root}</div>
-			{data.files
-				.filter((x) => !f || x.rel.toLowerCase().includes(f))
-				.map((x) => (
-					<div key={x.path} className="file-row" onClick={() => onOpenFile(x.path)}>
-						<span>📄 {x.rel}</span>
-						<span className="muted small">{x.mtime.slice(0, 10)}</span>
-					</div>
-				))}
-			{!data.files.length && <div className="muted">No Markdown files.</div>}
-		</div>
+		<>
+			<Turn role="user" label="Prompt">
+				<div className="user-text">{job.brief}</div>
+			</Turn>
+			<Turn role="claude" label="Claude Code" live={job.state === "running"}>
+				<ToolRow>
+					<ToolChip label={`${job.id} ${jobStatus(job)}`} state={job.state === "running" ? "running" : "queued"} />
+				</ToolRow>
+				{job.state === "running" && (lines.length ? <div className="job-progress">{lines.join("\n")}</div> : <div className="muted thinking">working…</div>)}
+			</Turn>
+		</>
 	);
 }
 
@@ -253,6 +268,20 @@ function InfoPanel({ node, onOpenNode }: { node: NodeDetail; onOpenNode: (slug: 
 	return (
 		<div className="info pad">
 			<dl>
+				<dt>Kind</dt>
+				<dd>{node.kind}</dd>
+				<dt>Status</dt>
+				<dd>
+					{node.status}
+					{node.status !== "active" && (
+						<>
+							{" · "}
+							<button className="link" onClick={() => void api.command(`/restore ${node.slug}`)}>
+								restore
+							</button>
+						</>
+					)}
+				</dd>
 				<dt>Folder</dt>
 				<dd>{node.cwd ?? "—"}</dd>
 				{node.parent && (
@@ -292,27 +321,25 @@ function InfoPanel({ node, onOpenNode }: { node: NodeDetail; onOpenNode: (slug: 
 					<Markdown text={node.brief} />
 				</details>
 			)}
-			<h4>Sessions</h4>
+			<h4>Past sessions</h4>
 			{node.sessions.map((s) => (
-				<div key={s.path} className="file-row" onClick={() => api.transcript(s.path).then((t) => setPast({ title: s.title ?? s.path, tool: s.tool, lines: t.lines }))}>
+				<button key={s.path} className="row-button" onClick={() => api.transcript(s.path).then((t) => setPast({ title: s.title ?? s.path, tool: s.tool, lines: t.lines }))}>
 					<span>
-						{s.tool === "claude" ? "CC" : "pi"} · {s.title ?? "untitled"}
+						{s.tool === "claude" ? "Claude Code" : "pi"} · {s.title ?? "untitled"}
 					</span>
 					<span className="muted small">
 						{(s.updated ?? "").slice(0, 10)} · {s.messages} msgs
 					</span>
-				</div>
+				</button>
 			))}
 			{!node.sessions.length && <div className="muted">Only the live session.</div>}
 			<h4>Changes by the session management</h4>
 			{node.changes.map((c) => (
-				<div key={c.id} className="change">
-					<span className={c.undone ? "muted strike" : ""}>
-						{c.at.slice(0, 16).replace("T", " ")} · {c.text}
-					</span>
-					{!c.undone && <button onClick={() => void api.command(`/undo ${c.id}`)}>Undo</button>}
+				<div key={c.id} className={`change-line${c.undone ? " muted strike" : ""}`}>
+					<span className="muted small">{c.at.slice(0, 16).replace("T", " ")}</span> {c.text}
 				</div>
 			))}
+			{node.changes.length > 0 && <div className="muted small">Undo is in Changes.</div>}
 			{!node.changes.length && <div className="muted">None.</div>}
 			{past && (
 				<div className="modal" onClick={() => setPast(undefined)}>

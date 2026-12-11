@@ -12,7 +12,8 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { GraphError } from "../core/graph/store.ts";
 import type { NodeRow } from "../core/graph/types.ts";
-import { buildHubMap, NODE_REPLY_TYPE, renderTree, trimHubContext } from "../core/hub-context.ts";
+import { buildHubMap, CLAUDE_RESULT_TYPE, NODE_REPLY_TYPE, renderTree, trimHubContext } from "../core/hub-context.ts";
+import { ResultInbox, resultMessage } from "../core/claude/jobs.ts";
 import { logEvent } from "../core/log.ts";
 import { readHubState, writeHubState } from "../core/paths.ts";
 import { NODE_MARKER, type NodeTurnResult } from "../core/runtime/runtime.ts";
@@ -22,7 +23,7 @@ import { FOCUS_ENTRY, HubState } from "./state.ts";
 import { registerVaultCommands } from "./notes.ts";
 import { registerPrivacyCommands, runOnboarding } from "./privacy.ts";
 import { registerHubTools } from "./hub-tools.ts";
-import { guiStream, registerGuiCommands } from "./gui.ts";
+import { guiStream, registerGuiCommands, streamJobs } from "./gui.ts";
 import { acquireLock } from "../core/lock.ts";
 import { attachRuleEvents, registerRuleCommands } from "./rules.ts";
 import { attachTaskEvents, registerTaskCommands } from "./tasks.ts";
@@ -86,8 +87,34 @@ export default function piOne(pi: ExtensionAPI): void {
 		attachRuleEvents(pi, st);
 		// Tell the user once if bd is missing; everything else keeps working.
 		void hub.tasks().catch((e: Error) => ctx.ui.notify(e.message, "warning"));
-		// Automatic session management: never touches the focused node; reports what it did.
-		hub.lifecycle.protect = () => [st.focusId, ...st.guiOpen];
+		// Automatic session management: never touches the focused node, nodes open in the GUI, or nodes with Claude Code jobs.
+		hub.lifecycle.protect = () => [st.focusId, ...st.guiOpen, ...hub.claude.activeNodeIds()];
+		// Claude Code jobs of the hub come back as messages that start (or follow up) a hub turn.
+		st.inbox = new ResultInbox({
+			state: () => {
+				if (st.mode !== "hub" || !st.ctx) return "hold";
+				if (st.ctx.isIdle()) return "idle";
+				return st.streaming ? "running" : "hold";
+			},
+			send: (job, trigger, followUp) =>
+				pi.sendMessage(
+					{ customType: CLAUDE_RESULT_TYPE, content: resultMessage(job), display: true, details: hub.claude.info(job) },
+					trigger ? { triggerTurn: true, deliverAs: followUp ? "followUp" : undefined } : undefined,
+				),
+		});
+		hub.claude.events.on("finished", (job) => {
+			st.inbox?.push(job);
+			if (job.origin === "gui" && job.state === "failed") (st.ctx ?? ctx).ui.notify(`Claude Code ${job.id} in ${job.slug} failed: ${job.error ?? "error"}`, "error");
+		});
+		// Listeners end with hub.claude.dispose() when the hub closes.
+		streamJobs(st);
+		let statusTimer: NodeJS.Timeout | undefined;
+		hub.claude.events.on("changed", () => {
+			statusTimer ??= setTimeout(() => {
+				statusTimer = undefined;
+				void updateStatus(st);
+			}, 1000);
+		});
 		hub.events.on("graph_changed", ({ events, text }) => {
 			// Undo reports itself through the command or tool that asked for it.
 			if (events.length) (st.ctx ?? ctx).ui.notify(`Sessions: ${text}. /changes lists all, /undo <id> reverts.`, "info");
@@ -104,6 +131,18 @@ export default function piOne(pi: ExtensionAPI): void {
 		}
 		st.timers.push(setInterval(() => hub.runtime?.disposeIdle(IDLE_DISPOSE_MS), 5 * 60_000));
 		await updateStatus(st);
+	});
+
+	pi.on("agent_start", async () => {
+		st.streaming = true;
+	});
+	pi.on("agent_settled", async () => {
+		st.streaming = false;
+		// Results that arrived while the hub could not take them (e.g. a compaction) go now.
+		st.inbox?.flush();
+	});
+	pi.on("session_compact", async () => {
+		st.inbox?.flush();
 	});
 
 	pi.on("session_shutdown", async () => {
@@ -145,6 +184,7 @@ export default function piOne(pi: ExtensionAPI): void {
 				vaults: st.hub.graph.listVaults(),
 				tasksNote: note,
 				changes: st.hub.lifecycle.recent({ since: new Date(Date.now() - 86_400_000).toISOString(), limit: 8 }),
+				jobs: st.hub.claude.describeActive(),
 			});
 		} else if (st.mode === "node" && st.self && st.hub) {
 			const kind = st.hub.kinds.get(st.self.kind);
@@ -264,6 +304,11 @@ export async function updateStatus(st: HubState): Promise<void> {
 		line = `◆ ${f.slug} · ${f.kind} · ${usage} · ready ${tasks.length}`;
 	} else {
 		line = `◆ hub · ${st.hub.graph.listNodes({ status: ["active", "dormant"] }).length} nodes · ready ${tasks.length}`;
+	}
+	const jobs = st.hub.claude.active();
+	if (jobs.length) {
+		const running = jobs.filter((j) => j.state === "running").length;
+		line += ` · Claude Code ${running} running${jobs.length > running ? `, ${jobs.length - running} queued` : ""}`;
 	}
 	ctx.ui.setWidget(STATUS_WIDGET, [ctx.ui.theme.fg("accent", line)]);
 }

@@ -4,14 +4,14 @@
  * (RPC forwards string widgets to the client; hubd decodes them).
  *
  * - /ask <slug> <message>          one node turn, reply stays in the node's session (not in the hub's)
- * - /claude <slug> [--new] <brief> Claude Code in the node's folder (same as the claude_code tool)
+ * - /claude <slug> [--new] <brief> a Claude Code job in the node's folder (queued like the claude_code tool's)
+ * - /claude-abort <job id>         aborts a queued or running Claude Code job
  * - /gui-open <slug> …             nodes open in GUI tabs: the session management leaves them alone
- * - /abort-node                    aborts the running node turn or Claude Code run
+ * - /abort-node                    aborts the running node turn
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { claudeCodeTool } from "../core/claude/tools.ts";
 import { GUI_WIDGET, type GuiEvent } from "../core/gui-protocol.ts";
-import { runNodeTurn, updateStatus } from "./index.ts";
+import { runNodeTurn } from "./index.ts";
 import { setViewSink } from "./render.ts";
 import type { HubState } from "./state.ts";
 
@@ -21,7 +21,7 @@ export function emitGui(ctx: ExtensionContext | undefined, e: GuiEvent): void {
 }
 
 /** Throttled stream updates (at most every 150 ms, the last one always arrives). */
-export function guiStream(ctx: ExtensionContext | undefined, target: "node" | "claude", slug: string) {
+export function guiStream(ctx: ExtensionContext | undefined, target: "node", slug: string) {
 	let pending: GuiEvent | undefined;
 	let timer: NodeJS.Timeout | undefined;
 	const flush = () => {
@@ -70,7 +70,7 @@ export function registerGuiCommands(pi: ExtensionAPI, st: HubState): void {
 	});
 
 	pi.registerCommand("claude", {
-		description: "Claude Code in a node's folder: /claude <slug> [--new] <brief> (used by the GUI)",
+		description: "A Claude Code job in a node's folder: /claude <slug> [--new] <brief> (used by the GUI; queues behind the session's running job)",
 		handler: async (args, ctx) => {
 			const hub = st.hub;
 			if (st.mode !== "hub" || !hub) return ctx.ui.notify("Only the hub can run Claude Code.", "warning");
@@ -84,24 +84,19 @@ export function registerGuiCommands(pi: ExtensionAPI, st: HubState): void {
 				rest = rest.slice(5).trim();
 			}
 			if (!slug || !rest) return ctx.ui.notify("Usage: /claude <slug> [--new] <brief>", "warning");
-			if (st.claudeRun) return ctx.ui.notify("Claude Code is already running. Wait or abort it first.", "warning");
-			const ac = new AbortController();
-			st.claudeRun = ac;
-			const stream = guiStream(ctx, "claude", slug);
-			void claudeCodeTool(hub)
-				.execute("gui", { node: slug, prompt: rest, new_session: fresh }, ac.signal, (u) => {
-					const text = (u.content?.[0] as { text?: string } | undefined)?.text ?? "";
-					stream.update(text);
-				}, ctx as never)
-				.then((r) => stream.done(undefined, (r.content[0] as { text: string }).text))
-				.catch((e: Error) => {
-					stream.done(e.message);
-					ctx.ui.notify(`Claude Code: ${e.message.split("\n")[0]}`, "error");
-				})
-				.finally(() => {
-					st.claudeRun = undefined;
-					void updateStatus(st);
-				});
+			try {
+				hub.claude.dispatch({ node: hub.graph.requireSlug(slug), prompt: rest, session: fresh ? "new" : undefined, origin: "gui" });
+			} catch (e) {
+				ctx.ui.notify(`Claude Code: ${(e as Error).message}`, "error");
+			}
+		},
+	});
+
+	pi.registerCommand("claude-abort", {
+		description: "Abort a queued or running Claude Code job: /claude-abort <job id> (ids from the claude_jobs tool or the GUI)",
+		handler: async (args, ctx) => {
+			const id = args.trim();
+			if (!st.hub?.claude.abort(id, "user")) ctx.ui.notify(`No queued or running job "${id}".`, "warning");
 		},
 	});
 
@@ -120,10 +115,28 @@ export function registerGuiCommands(pi: ExtensionAPI, st: HubState): void {
 	});
 
 	pi.registerCommand("abort-node", {
-		description: "Abort the running node turn or Claude Code run",
+		description: "Abort the running node turn",
 		handler: async () => {
-			st.claudeRun?.abort();
 			await st.hub?.runtime?.abort();
 		},
 	});
+}
+
+/** Sends the job list to the GUI whenever a job changes (at most every 150 ms, the last state always arrives). */
+export function streamJobs(st: HubState): () => void {
+	const hub = st.hub;
+	if (!hub) return () => {};
+	let timer: NodeJS.Timeout | undefined;
+	const flush = () => {
+		timer = undefined;
+		emitGui(st.ctx, { type: "jobs", jobs: hub.claude.snapshot() });
+	};
+	const changed = () => {
+		timer ??= setTimeout(flush, 150);
+	};
+	hub.claude.events.on("changed", changed);
+	return () => {
+		if (timer) clearTimeout(timer);
+		hub.claude.events.off("changed", changed);
+	};
 }

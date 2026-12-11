@@ -153,7 +153,8 @@ Hub only:
 | `node_focus` | Hand the conversation to a node (empty slug: back to the hub). |
 | `node_create` | Create a node; private by default inside private folders. Returns the existing node of a folder, or restores an archived one. |
 | `graph_changes`, `graph_undo`, `node_restore` | Show and undo what the session management did; bring an archived node back. |
-| `claude_code` | Delegate to Claude Code: `claude -p --output-format stream-json` in the node's folder, inside the node's sandbox plus `~/.claude` and `~/.claude.json` (its login and sessions). Continues the node's latest Claude Code session unless `new_session`; `permission_mode` `auto` (default), `acceptEdits` or `plan`. Refused for private nodes. Every call is logged with session id and cost. |
+| `claude_code` | Delegate to Claude Code as a background job (see below): `claude -p --output-format stream-json` in the node's folder, inside the node's sandbox plus `~/.claude` and `~/.claude.json` (its login and sessions). Returns at once with the job id and its state. `session`: `continue` (default), `new`, or a session id; `permission_mode` `auto` (default), `acceptEdits` or `plan`. Refused for private nodes. Every job is logged with session id and cost (never prompt or answer text). |
+| `claude_jobs` | List Claude Code jobs (running, queued, recently finished); `abort` a queued or running one. |
 
 **One node turn at a time.** The node runtime runs at most one node turn in the whole graph
 (`NodeRuntime.busy`). While a node works, `node_send` to any other node fails with the rule
@@ -164,7 +165,45 @@ intended: abort and steer act on the one running turn, its streamed output and i
 questions (writes outside the node's folder) are unambiguous, and the cost of a fan-out stays
 visible. To combine several nodes, the hub sends to them one after another; each `node_send`
 returns only when that node has finished. Parallel node turns are not implemented.
-`claude_code` runs outside this slot.
+Claude Code jobs run outside this slot.
+
+**Turn model of the hub.** A hub turn ends when the hub model has answered; nothing it calls
+should hold it for minutes. `node_send` waits for the node's reply (one node turn, usually short);
+`claude_code` does not wait at all. While a hub turn runs, the GUI sends further prompts as
+follow-ups of that turn, so the user is answered in order and quickly.
+
+**Claude Code delegation (`core/claude/jobs.ts`).**
+
+- *Fire and acknowledge:* `claude_code` puts a job into a queue and returns at once with
+  `cc-N` and its state: `running` (new or continued session), `queued` behind the job(s) of the
+  same session, or waiting for a free slot (at most 4 Claude Code processes run at once).
+- *Lanes:* a lane is one Claude Code session of one node. Jobs of a lane run one after another;
+  each continues the session the previous job left, so context carries over. Lanes run in
+  parallel. `session: "continue"` (default) joins the node's lane that was used last while it
+  still has jobs, else opens a lane on the node's latest session; `"new"` opens a fresh lane that
+  starts right away; a session id joins or opens that session's lane.
+- *States:* `queued` → `running` → `done` | `failed` | `aborted`. The last 20 finished jobs are
+  kept in memory for the GUI and `claude_jobs`.
+- *Guards:* private and archived nodes are refused at dispatch and again when a queued job
+  starts (the node may have changed meanwhile). The permission mode is fixed per job. Nodes with
+  queued or running jobs are protected from the session management like the focused node.
+- *Results:* a finished job started by the hub comes back as a custom message
+  (`hub-claude-result`: header with job, node, session, state, tool calls and cost; the brief's
+  first line; the answer, cut at 30 000 characters). The extension's `ResultInbox` delivers it:
+  hub idle → appended and a hub turn starts (several results at once: one turn); hub turn running
+  → queued as a follow-up of that turn; compaction running or no session → held and delivered
+  when the hub is idle again (checked every second and after `agent_settled` and
+  `session_compact`), so a result that finishes during or after a compaction is not lost. The
+  context filter keeps a result whole until the hub has answered it, then shortens it to 1500
+  characters; results count as turns for the six-turn window. The hub map lists active jobs.
+- *Abort:* `claude_jobs(abort)` (hub) or `/claude-abort <id>` (GUI, user). A queued job is
+  removed; a running one gets its process group killed. The next job of the lane still runs and
+  continues the session. Aborts the user made are reported to the hub as results; aborts the hub
+  made are not.
+- *GUI jobs:* `/claude <slug> [--new] <brief>` (the node's Claude Code tab) queues the same way
+  but its result stays in the node's session (it does not enter the hub conversation).
+- *Not persisted:* jobs live in the hub process. When the hub stops, running jobs are killed and
+  queued ones are dropped; the Claude Code sessions themselves stay on disk.
 
 The bundled skill `skills/delegate-to-claude-code` tells the hub model how to brief Claude Code
 (goal, context, scope, what "done" means, git policy, nothing private) and how to check its answer.
@@ -371,10 +410,12 @@ Tauri window (gui/src-tauri) ──starts──▶ hubd (Node, hubd/) ──spaw
   /api/hub/prompt`, `/api/hub/abort`, `/api/command` (a slash command), `/api/ui-response`,
   `/api/pi/restart`; WebSocket `/ws` (pi events, dialogs, `graph` when graph.sqlite changes).
 - **GUI commands** (sent by the page, usable in any RPC session): `/ask <slug> <message>` runs a
-  node turn in the background, `/claude <slug> [--new] <brief>` continues (or starts) the node's
-  Claude Code session headless, `/gui-open <slugs…>` marks the nodes open in tabs (protected from
-  the session management, maintained when closed), `/abort-node` stops both. Node and Claude Code
-  output reaches the page as JSON lines on the widget key `pi-one-gui` (`core/gui-protocol.ts`).
+  node turn in the background, `/claude <slug> [--new] <brief>` queues a Claude Code job in the
+  node's folder, `/claude-abort <job>` stops one, `/gui-open <slugs…>` marks the nodes open in
+  tabs (protected from the session management, maintained when closed), `/abort-node` stops the
+  node turn. Node output and the Claude Code job list (`jobs`, sent on every change and replayed
+  by hubd to pages that connect later) reach the page as JSON lines on the widget key
+  `pi-one-gui` (`core/gui-protocol.ts`).
 - **Window** (`gui/src-tauri`, Tauri 2 on webkitgtk): starts hubd with
   `node --experimental-transform-types hubd/main.ts --exit-with-stdin` from `PI_ONE_DIR` (default:
   the checkout it was built from) and opens the URL; the page gets no Tauri IPC. Build it in
@@ -419,7 +460,7 @@ core/          all logic; no imports from the TUI or the extension API
   notes/       vault detection, structure plans, search
   policy/      allowlist, guarded file tools, bubblewrap sandbox
   import/      /onboard: pi and Claude Code session import, past_sessions
-  claude/      claude_code: headless Claude Code in the sandbox; node_create
+  claude/      claude_code and claude_jobs: Claude Code jobs (queue, lanes, result inbox) in the sandbox; node_create
   lifecycle/   automatic session management, repairs (repair.ts) and their undo; graph_changes/graph_undo/node_restore
 extension/     the thin pi extension: commands, routing, rendering, GUI commands (gui.ts)
 hubd/          local server for the GUI: pi over RPC, API, file access

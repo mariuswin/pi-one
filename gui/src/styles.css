@@ -1408,3 +1408,315 @@ select {
 .docs-file:hover {
 	background: var(--bg3);
 }
+
+/* ---------------------------------------------------------------- quiet controls (declutter pass)
+ * Buttons are text until hovered; only the main action of a bar (Edit, Save, Yes) is filled.
+ * Fewer outlines: bars and cards separate by spacing and a faint background, not by boxes. */
+button {
+	background: transparent;
+	border-color: transparent;
+	color: var(--muted);
+}
+button:hover:not(:disabled) {
+	border-color: transparent;
+	background: var(--bg3);
+	color: var(--fg);
+}
+button.active {
+	border-color: transparent;
+	color: var(--fg);
+	background: var(--bg3);
+}
+button.primary {
+	color: var(--fg);
+}
+button.primary:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--accent) 32%, var(--bg3));
+}
+button.link,
+button.link:hover:not(:disabled) {
+	background: none;
+	color: var(--accent);
+	padding: 0 0.2857rem 0 0;
+}
+button.link:hover:not(:disabled) {
+	text-decoration: underline;
+}
+
+/* sidebar: plain navigation, the tree, the text size at the bottom */
+.side-nav {
+	display: flex;
+	flex-direction: column;
+	padding: 0.1429rem 0.4286rem 0.5714rem;
+}
+.side-nav button {
+	text-align: left;
+	padding: 0.3571rem 0.7143rem;
+	border-radius: 0.4286rem;
+}
+.side-foot {
+	border-top: none;
+	justify-content: flex-start;
+}
+.zoom button {
+	min-width: 1.8rem;
+	padding: 0.1429rem 0.3571rem;
+}
+.tree-group {
+	margin-top: 0.5714rem;
+}
+
+/* tab bar: the close mark shows on the active tab and on hover */
+.tab {
+	border-right: none;
+}
+.tab .x {
+	visibility: hidden;
+}
+.tab:hover .x,
+.tab.active .x {
+	visibility: visible;
+}
+
+/* node view: title line, one-line summary, text tabs with an underline */
+.node-head {
+	padding: 0.8571rem max(1.5rem, calc((100% - var(--col)) / 2)) 0;
+	border-bottom: 1px solid var(--line);
+}
+.node-title {
+	display: flex;
+	align-items: baseline;
+	gap: 0.5714rem;
+}
+.node-l0 {
+	margin-top: 0.1429rem;
+}
+.subtabs {
+	display: flex;
+	gap: 1.4286rem;
+	margin-top: 0.5714rem;
+}
+.subtabs button {
+	padding: 0.4286rem 0 0.5rem;
+	border-radius: 0;
+	background: none;
+}
+.subtabs button:hover:not(:disabled) {
+	background: none;
+}
+.subtabs button.active {
+	background: none;
+	color: var(--fg);
+	box-shadow: inset 0 -2px 0 var(--accent);
+}
+.session-bar {
+	padding: 0.5714rem max(1.5rem, calc((100% - var(--col)) / 2));
+	border-bottom: none;
+}
+.session-bar select {
+	background: transparent;
+	border-color: transparent;
+	color: var(--muted);
+	padding-left: 0;
+}
+.session-bar select:hover,
+.session-bar select:focus {
+	color: var(--fg);
+}
+.info {
+	max-width: var(--col);
+	margin: 0 auto;
+	width: 100%;
+}
+.row-button {
+	display: flex;
+	justify-content: space-between;
+	gap: 0.7143rem;
+	width: 100%;
+	text-align: left;
+	color: var(--fg);
+	padding: 0.3571rem 0.4286rem;
+}
+.change-line {
+	padding: 0.2857rem 0;
+}
+
+/* replies from nodes and Claude Code jobs */
+.reply-card {
+	align-self: stretch;
+	background: var(--bg2);
+	border-radius: 0.8571rem;
+	line-height: 1.65;
+	font-size: 1.0714rem;
+	--who: var(--role-node);
+}
+.reply-card.reply-done,
+.reply-card.reply-failed,
+.reply-card.reply-aborted {
+	--who: var(--role-claude);
+}
+.reply-card summary {
+	display: flex;
+	align-items: baseline;
+	gap: 0.7143rem;
+	cursor: pointer;
+	padding: 0.5714rem 1rem 0.2857rem;
+	font-size: 0.8571rem;
+	min-width: 0;
+	list-style: none;
+}
+.reply-card summary::-webkit-details-marker {
+	display: none;
+}
+.reply-card .who,
+.reply-card button.link.who {
+	color: var(--who);
+	font-weight: 600;
+	white-space: nowrap;
+	padding: 0;
+}
+.reply-card.reply-failed .who {
+	color: var(--err);
+}
+.reply-body {
+	padding: 0.2857rem 1rem 0.8571rem;
+}
+
+/* the Claude Code pipeline above the composer */
+.job-dock {
+	display: flex;
+	flex-direction: column;
+	gap: 0.1429rem;
+	margin: 0 0.5714rem 0.5714rem;
+	font-size: 0.8571rem;
+}
+.job {
+	display: flex;
+	align-items: center;
+	gap: 0.5714rem;
+	min-width: 0;
+	padding: 0.1429rem 0.2857rem;
+	color: var(--muted);
+}
+.job-dot {
+	width: 0.5rem;
+	height: 0.5rem;
+	border-radius: 50%;
+	flex: none;
+	background: var(--muted);
+}
+.job-dot.running {
+	background: var(--role-claude);
+	animation: pulse 1.2s ease-in-out infinite;
+}
+.job-dot.queued {
+	background: transparent;
+	border: 1.5px solid var(--muted);
+}
+.job-id {
+	font-family: var(--mono);
+	font-size: 0.7857rem;
+	color: var(--fg);
+}
+.job-node {
+	white-space: nowrap;
+}
+.job button.link.job-node {
+	color: var(--role-claude);
+}
+.job-state {
+	white-space: nowrap;
+	color: var(--fg);
+}
+.job-text {
+	flex: 1;
+}
+.job-cancel {
+	padding: 0 0.4286rem;
+	line-height: 1.4;
+	visibility: hidden;
+}
+.job:hover .job-cancel,
+.job-cancel:focus-visible {
+	visibility: visible;
+}
+.job:hover {
+	background: var(--bg2);
+	border-radius: 0.4286rem;
+}
+.chip.tool-queued {
+	border-style: dashed;
+}
+.chip.tool-queued .chip-icon {
+	color: var(--muted);
+}
+.job-progress {
+	font-family: var(--mono);
+	font-size: 0.7857rem;
+	color: var(--muted);
+	white-space: pre-wrap;
+	line-height: 1.6;
+}
+.composer-model {
+	font-size: 0.7857rem;
+	color: var(--muted);
+	padding-left: 0.2857rem;
+}
+
+/* documents: no boxes around folders; actions in the bar are text */
+.docs-root {
+	border: none;
+	background: none;
+	margin-bottom: 0.1429rem;
+}
+.docs-root.open {
+	background: var(--bg2);
+	border-radius: 0.5714rem;
+}
+.docs-files {
+	border-top: none;
+}
+.docs-root-head {
+	color: var(--fg);
+}
+.docs-new {
+	font-size: 0.8571rem;
+}
+.doc-bar,
+.editor-bar {
+	border-bottom: none;
+}
+
+/* code blocks: copy shows when the pointer is over the block */
+.code-copy {
+	visibility: hidden;
+}
+.code-block:hover .code-copy,
+.code-copy:focus-visible {
+	visibility: visible;
+}
+
+/* graph: just the legend */
+.graph-bar {
+	border-bottom: none;
+}
+
+/* changes: undo shows on the row under the pointer */
+.change {
+	border-bottom: none;
+}
+.change button {
+	visibility: hidden;
+}
+.change:hover button,
+.change button:focus-visible {
+	visibility: visible;
+}
+.chip.tool-cancelled {
+	color: var(--muted);
+	text-decoration: line-through;
+}
+.changes {
+	max-width: calc(var(--col) + 3rem);
+	margin: 0 auto;
+}

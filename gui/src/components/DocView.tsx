@@ -64,6 +64,14 @@ export function DocView({ path, onOpenFile, onDirty }: { path: string; onOpenFil
 		void load();
 	}, [load]);
 
+	// The reading view follows the file: it is read again when the window gets the focus back.
+	useEffect(() => {
+		if (mode !== "read") return;
+		const onFocus = () => void load();
+		window.addEventListener("focus", onFocus);
+		return () => window.removeEventListener("focus", onFocus);
+	}, [mode, load]);
+
 	// Table of contents from the rendered headings (their ids come from the Markdown renderer).
 	useLayoutEffect(() => {
 		const art = reader.current?.querySelector(".doc-article");
@@ -122,6 +130,20 @@ export function DocView({ path, onOpenFile, onDirty }: { path: string; onOpenFil
 		void load();
 	};
 
+	// E switches the visible document to the editor.
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent) => {
+			if (!box.current?.offsetParent || e.ctrlKey || e.metaKey || e.altKey) return;
+			const t = e.target as HTMLElement | null;
+			if (mode === "read" && e.key === "e" && !t?.closest("input, textarea, [contenteditable=true]")) {
+				e.preventDefault();
+				edit();
+			}
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	});
+
 	const name = path.split("/").pop() ?? path;
 	const dir = path.slice(0, path.length - name.length);
 	const { meta, body } = splitFrontMatter(content ?? "");
@@ -139,10 +161,7 @@ export function DocView({ path, onOpenFile, onDirty }: { path: string; onOpenFil
 						</span>
 						{mtime && <span className="muted small">{new Date(mtime).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</span>}
 						<span className="spacer" />
-						<button onClick={() => void load()} title="Load the file again">
-							Reload
-						</button>
-						<button className="primary" onClick={edit} disabled={content === undefined}>
+						<button className="primary" onClick={edit} disabled={content === undefined} title="Edit (E)">
 							Edit
 						</button>
 					</div>

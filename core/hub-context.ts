@@ -7,6 +7,8 @@ import type { ReadyTaskInfo } from "./hub.ts";
 const ADMIN = `${process.execPath} --experimental-transform-types --no-warnings ${fileURLToPath(new URL("../bin/pi-one-admin.ts", import.meta.url))}`;
 
 export const NODE_REPLY_TYPE = "hub-node-reply";
+/** A finished Claude Code job, fed back into the hub conversation (core/claude/jobs.ts). */
+export const CLAUDE_RESULT_TYPE = "hub-claude-result";
 
 /** Indented tree of nodes with their L0 lines. */
 export function renderTree(graph: GraphStore, opts: { includeArchived?: boolean; focusId?: string } = {}): string[] {
@@ -33,10 +35,12 @@ export interface HubMapInput {
 	tasksNote?: string;
 	/** Recent changes of the automatic session management, one line each (newest first). */
 	changes?: string[];
+	/** Queued and running Claude Code jobs, one line each. */
+	jobs?: string[];
 }
 
 /** The hub's system-prompt section: map of all active nodes (L0), focus, ready tasks, vaults. */
-export function buildHubMap({ graph, focus, ready, vaults, tasksNote, changes = [] }: HubMapInput): string {
+export function buildHubMap({ graph, focus, ready, vaults, tasksNote, changes = [], jobs = [] }: HubMapInput): string {
 	const tree = renderTree(graph, { focusId: focus?.id });
 	const archived = graph.listNodes({ status: "archived" }).filter((n) => !n.merged_into);
 	const out: string[] = [
@@ -48,6 +52,11 @@ export function buildHubMap({ graph, focus, ready, vaults, tasksNote, changes = 
 		"- the user wants to work in a node for a while: node_focus (their next messages go there; /hub brings them back);",
 		"- work that fits no node: node_create first (with the project folder as cwd);",
 		"- substantial coding in a non-private node's folder: claude_code, briefed as the delegate-to-claude-code skill describes.",
+		"Claude Code jobs run in the background: claude_code returns at once with a job id (running, or queued behind the",
+		"session's current job). Answer the user right away and stay available; you can dispatch more jobs while others run.",
+		"Follow-ups for the same work go to the same session (they queue and keep its context); independent work may use",
+		'session "new" to run in parallel. A finished job arrives as a message "[Claude Code result · cc-N …]": read it',
+		"critically and report to the user in a few lines. claude_jobs lists jobs and aborts one when the user asks.",
 		"Never pass content of private nodes to a non-private node or to claude_code. Do not pretend to have done work inside a node.",
 		"Sessions are managed automatically: nodes are merged, split, compacted into a fresh session, set dormant or archived",
 		"without asking. Nothing is deleted. Mention recent changes when they matter to the user; graph_changes lists them,",
@@ -60,6 +69,7 @@ export function buildHubMap({ graph, focus, ready, vaults, tasksNote, changes = 
 		...(tree.length ? tree : ["(no nodes yet)"]),
 		...(archived.length ? [`Archived: ${archived.slice(0, 40).map((n) => n.slug).join(", ")}${archived.length > 40 ? ` … (${archived.length - 40} more)` : ""}`] : []),
 		...(changes.length ? ["", "## Recent graph changes", ...changes.map((c) => `- ${c}`)] : []),
+		...(jobs.length ? ["", "## Claude Code jobs", ...jobs.map((j) => `- ${j}`)] : []),
 		"",
 		`## Focus\n${focus ? `${focus.slug} (${focus.kind})` : "none (you, the hub, are answering)"}`,
 		"",
@@ -90,26 +100,34 @@ function shorten(text: string, max: number): string {
 
 /**
  * Keeps the hub's model context small: only the last `keepTurns` user turns, and node replies shortened.
- * A "turn" starts at a user message or a node reply. Returns the input array unchanged when nothing changes.
+ * A "turn" starts at a user message, a node reply or a Claude Code result. A Claude Code result stays
+ * whole until the hub has answered it (an assistant message follows), then it is shortened too.
+ * Returns the input array unchanged when nothing changes.
  */
-export function trimHubContext<M extends MsgLike>(messages: M[], keepTurns = 6, replyChars = 600): M[] {
-	let starts = 0;
+export function trimHubContext<M extends MsgLike>(messages: M[], keepTurns = 6, replyChars = 600, resultChars = 1500): M[] {
+	const starts = (m: M) => m.role === "user" || (m.role === "custom" && (m.customType === NODE_REPLY_TYPE || m.customType === CLAUDE_RESULT_TYPE));
+	let seen = 0;
 	let cut = 0;
 	for (let i = messages.length - 1; i >= 0; i--) {
-		const m = messages[i]!;
-		if (m.role === "user" || (m.role === "custom" && m.customType === NODE_REPLY_TYPE)) {
-			starts++;
-			if (starts === keepTurns) {
+		if (starts(messages[i]!)) {
+			seen++;
+			if (seen === keepTurns) {
 				cut = i;
 				break;
 			}
 		}
 	}
+	const lastAssistant = messages.findLastIndex((m) => m.role === "assistant");
 	let changed = cut > 0;
-	const kept = messages.slice(cut).map((m) => {
-		if (m.role === "custom" && m.customType === NODE_REPLY_TYPE && typeof m.content === "string" && m.content.length > replyChars) {
+	const kept = messages.slice(cut).map((m, j) => {
+		if (m.role !== "custom" || typeof m.content !== "string") return m;
+		if (m.customType === NODE_REPLY_TYPE && m.content.length > replyChars) {
 			changed = true;
 			return { ...m, content: shorten(m.content, replyChars) };
+		}
+		if (m.customType === CLAUDE_RESULT_TYPE && cut + j < lastAssistant && m.content.length > resultChars) {
+			changed = true;
+			return { ...m, content: `${m.content.slice(0, resultChars)}… [shortened; the full answer is in the node's Claude Code session]` };
 		}
 		return m;
 	});

@@ -11,20 +11,20 @@ export const KIND_COLORS: Record<string, string> = {
 	general: "#9aa4b2",
 };
 
-type Layout = "force" | "tree";
-
-/** Obsidian-like force graph or a top-down tree of the nodes. Clicking a node opens it. */
-export function GraphView({ graph, onOpen, showArchived, visible: shown }: { graph: Graph; onOpen: (slug: string) => void; showArchived: boolean; visible: boolean }) {
+/**
+ * Obsidian-like force graph of the active and dormant nodes (the sidebar shows the hierarchy and the
+ * archived ones). Clicking a node opens it; a double click on the empty canvas fits the view.
+ */
+export function GraphView({ graph, onOpen, visible: shown }: { graph: Graph; onOpen: (slug: string) => void; visible: boolean }) {
 	const box = useRef<HTMLDivElement>(null);
 	const cy = useRef<Core | undefined>(undefined);
-	const [layout, setLayout] = useState<Layout>("force");
 	const [hover, setHover] = useState<GraphNode>();
 	const open = useRef(onOpen);
 	open.current = onOpen;
 	const nodesRef = useRef(graph.nodes);
 	nodesRef.current = graph.nodes;
 
-	const visible = useMemo(() => graph.nodes.filter((n) => !n.mergedInto && (showArchived || n.status !== "archived")), [graph, showArchived]);
+	const visible = useMemo(() => graph.nodes.filter((n) => !n.mergedInto && n.status !== "archived"), [graph]);
 
 	const elements = useMemo<ElementDefinition[]>(() => {
 		const ids = new Set(visible.map((n) => n.id));
@@ -72,6 +72,9 @@ export function GraphView({ graph, onOpen, showArchived, visible: shown }: { gra
 		c.on("tap", "node", (e) => open.current(String(e.target.data("label"))));
 		c.on("mouseover", "node", (e) => setHover(nodesRef.current.find((n) => n.id === e.target.id())));
 		c.on("mouseout", "node", () => setHover(undefined));
+		c.on("dbltap", (e) => {
+			if (e.target === c) c.fit(undefined, 40);
+		});
 		cy.current = c;
 		const offZoom = onZoom(() => c.style().update());
 		return () => {
@@ -89,11 +92,7 @@ export function GraphView({ graph, onOpen, showArchived, visible: shown }: { gra
 			c.elements().remove();
 			c.add(elements);
 		});
-		const roots = visible.filter((n) => !n.parent || !visible.some((p) => p.id === n.parent)).map((n) => `#${CSS.escape(n.id)}`);
-		const opts =
-			layout === "tree"
-				? { name: "breadthfirst", directed: true, roots: roots.join(","), spacingFactor: 1.1, animate: false }
-				: { name: "cose", animate: false, nodeRepulsion: () => 9000, idealEdgeLength: () => 70, gravity: 0.3, numIter: 1500 };
+		const opts = { name: "cose", animate: false, nodeRepulsion: () => 9000, idealEdgeLength: () => 70, gravity: 0.3, numIter: 1500 };
 		c.layout(opts as cytoscape.LayoutOptions).run();
 		c.fit(undefined, 40);
 		// Small graphs: do not blow the nodes up.
@@ -101,18 +100,11 @@ export function GraphView({ graph, onOpen, showArchived, visible: shown }: { gra
 			c.zoom(1.2);
 			c.center();
 		}
-	}, [elements, layout, visible, shown]);
+	}, [elements, visible, shown]);
 
 	return (
 		<div className="graph">
-			<div className="graph-bar">
-				<button className={layout === "force" ? "active" : ""} onClick={() => setLayout("force")}>
-					Graph
-				</button>
-				<button className={layout === "tree" ? "active" : ""} onClick={() => setLayout("tree")}>
-					Tree
-				</button>
-				<button onClick={() => cy.current?.fit(undefined, 40)}>Fit</button>
+			<div className="graph-bar" title="Double-click the empty canvas to fit the view">
 				<span className="legend">
 					{Object.entries(KIND_COLORS).map(([k, c]) => (
 						<span key={k}>

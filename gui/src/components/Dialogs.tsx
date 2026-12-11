@@ -7,8 +7,11 @@ interface Toast {
 	level: string;
 }
 
-/** Dialogs (select, confirm, input) the hub asks for, and its notifications as toasts. */
-export function Dialogs() {
+/**
+ * Dialogs (select, confirm, input) the hub asks for, and its notifications as toasts. The hub chat
+ * shows notifications inline, so toasts appear only while another tab is in front (`toasts`).
+ */
+export function Dialogs({ toasts: showToasts }: { toasts: boolean }) {
 	const [queue, setQueue] = useState<UiRequest[]>([]);
 	const [toasts, setToasts] = useState<Toast[]>([]);
 
@@ -38,7 +41,7 @@ export function Dialogs() {
 	return (
 		<>
 			<div className="toasts">
-				{toasts.map((t) => (
+				{showToasts && toasts.map((t) => (
 					<div key={t.id} className={`toast ${t.level}`} onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))}>
 						{t.text}
 					</div>
@@ -70,7 +73,7 @@ function Dialog({ r, answer }: { r: UiRequest; answer: (a: { value?: string; con
 				)}
 				{r.method === "confirm" && (
 					<div className="row">
-						<button onClick={() => answer({ confirmed: true })}>Yes</button>
+						<button className="primary" onClick={() => answer({ confirmed: true })}>Yes</button>
 						<button className="ghost" onClick={() => answer({ confirmed: false })}>
 							No
 						</button>
@@ -84,7 +87,7 @@ function Dialog({ r, answer }: { r: UiRequest; answer: (a: { value?: string; con
 							<textarea autoFocus rows={10} value={text} onChange={(e) => setText(e.target.value)} />
 						)}
 						<div className="row">
-							<button onClick={() => answer({ value: text })}>OK</button>
+							<button className="primary" onClick={() => answer({ value: text })}>OK</button>
 							<button className="ghost" onClick={() => answer({ cancelled: true })}>
 								Cancel
 							</button>
