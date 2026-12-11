@@ -1,0 +1,10 @@
+import * as c from "clingo-wasm";
+const t0=Date.now();
+const r = await c.run("{a;b;c}. :- a, b. #minimize{1,X:X=a;2,Y:Y=b}.", 0, ["--opt-mode=optN"]);
+console.log(r.Result, JSON.stringify(r.Models), Date.now()-t0+"ms");
+const hard = "p(1..11). h(1..10). 1{in(P,H):h(H)}1 :- p(P). :- in(P1,H), in(P2,H), P1<P2.";
+const run = c.run(hard, 1);
+setTimeout(()=>c.restart(), 500);
+console.log(JSON.stringify(await run));
+console.log((await c.run("a.",1)).Result);
+process.exit(0);
