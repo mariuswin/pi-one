@@ -1,17 +1,52 @@
 # pi-one
 
-**One agent knows all your rules, all your software, all your projects and notes.**
-That creates synergies that separate tools don't have:
+**Automatic session management for pi and Claude Code.** You talk to one session, the **hub**.
+pi-one decides which session the work belongs in, creates that session when there is none, and
+keeps every session small and focused. You stop juggling sessions, folders and context by hand.
 
-- **An insight from one project reaches every project and task that depends on it.**
-- **Code, rules, planning and notes live in the same graph.**
-- **Learned skills, rules and tools are available to every node.**
-- **You open a single session, and the context of each area still stays cleanly separated.**
+pi-one is a [pi](https://github.com/earendil-works/pi) package. Below the hub lives a graph of
+ordinary pi sessions, the **nodes**: one per repository, project, area or notes vault. Each node
+keeps its own context and tools; the hub keeps a one-line summary of each of them.
 
-pi-one is a [pi](https://github.com/earendil-works/pi) package. You open one pi session, the
-**hub**. Below it lives a graph of ordinary pi sessions, the **nodes**: one per repository, project,
-area or notes vault. Each node keeps its own context and tools; the hub keeps a one-line map of all
-of them, your tasks and your notes.
+## What it does automatically
+
+- **Takes over your existing sessions.** On the first start it reads all pi and Claude Code
+  sessions on the machine and groups them by project folder into a tree of nodes (sub-folders
+  below their parent project). The newest pi session of a folder continues in its node; older
+  sessions stay readable for that node.
+- **Routes your messages.** Without commands, the hub answers itself, asks a node and combines
+  the replies, hands the conversation over to a node, or delegates a bigger coding job to Claude
+  Code in the project's folder, continuing that project's Claude Code session.
+- **Creates sessions when needed.** Work that fits no node gets a new one; a folder that already
+  has a node reuses it (or brings an archived one back) instead of creating a duplicate.
+- **Keeps summaries current.** After every node turn the hub did not watch (a question it sent, a
+  delegated task) and whenever you leave a node, a cheap model rewrites the node's one-line and
+  short summary in the background. The hub routes by these summaries.
+- **Compacts long sessions.** When a node's context passes a size limit (100k tokens or 60 % of the
+  window), the node gets a fresh session that starts with a handover brief; the old session stays
+  readable for it.
+- **Splits mixed sessions.** When a long session turns out to cover clearly separate projects, each
+  project becomes a child node that starts with its part of the story.
+- **Merges duplicates.** Two nodes for the same folder become one; topic nodes without a folder that
+  a model finds to cover the same work (checked at most once a day) too. The merged node's sessions,
+  child nodes, notes and folder access move over.
+- **Retires quiet nodes.** After 14 days without activity a node becomes *dormant*, after 90 days
+  *archived*, unless it still has open tasks, active child nodes or is a notes vault. Using a dormant
+  node wakes it up; the hub brings an archived one back when you want to work in it again.
+- **Keeps private things private.** Nodes in folders you marked private are private
+  automatically: summarized and run only by your trusted model, invisible to the other nodes, and
+  never merged with non-private nodes.
+
+**Nothing is deleted, and you can see and undo everything.** pi-one never changes or deletes a
+session file; the session management only changes entries in its own database. Each change shows a
+short notice, is listed by `/changes` (or ask the hub "what happened to my sessions?") and can be
+reverted with `/undo <id>` or by asking the hub. The node you are working in is never touched.
+Limits and switches (`"auto": false` turns everything but the summaries off) live in
+`~/.pi/hub/lifecycle.json`; see [docs/architecture.md](docs/architecture.md#automatic-session-management).
+
+Because everything lives in one graph, the nodes also share tasks (Beads), rules (clingo rule
+packs) and notes vaults: an insight or a finished task in one project reaches every node that
+depends on it.
 
 ## Install
 
@@ -23,7 +58,10 @@ pi install git:github.com/mariuswin/pi-one
 
 Optional: [Beads](https://github.com/gastownhall/beads) `bd` 1.4.0 for tasks
 (`npm install -g @beads/bd@1.4.0`, `brew install beads`, or on Nix
-`nix profile install github:mariuswin/pi-one#bd`), `bubblewrap` for the shell sandbox, and `ripgrep`.
+`nix profile install github:mariuswin/pi-one#bd`), `bubblewrap` for the shell sandbox (on NixOS:
+`pkgs.bubblewrap` in `environment.systemPackages`), and `ripgrep`. Without `bwrap`, nodes refuse
+shell commands until you install it or set `"sandbox": "off"` in `~/.pi/hub/policy.json`, which
+runs node shells and Claude Code without isolation.
 
 ## Start
 
@@ -34,11 +72,29 @@ Run `pi`. On the first start the hub asks two things:
    node; the newest pi session of a folder continues in it, older sessions stay readable for that
    node. Session files are never changed.
 
-Then talk. The hub knows all nodes, ready tasks and vaults, and acts on its own: it asks a node,
-hands the conversation to a node, creates a node for new work, or delegates bigger coding jobs to
-**Claude Code** (headless, in the project's folder and sandbox, continuing that project's Claude Code
-session; a bundled skill tells the hub how to brief it). `/hub` always brings you back, `/graph`
-shows the tree.
+Then just talk to the hub. Commands are optional: `/hub` always brings you back, `/graph` shows
+the tree. For Claude Code delegation, a bundled skill tells the hub how to brief it; it runs
+headless in the node's sandbox.
+
+## GUI
+
+A desktop window with the hub chat (the hub's thinking stays hidden; tool use shows as short
+chips), a graph view of all nodes (force layout or tree), a tree in the sidebar, node tabs with
+the node's session, its Claude Code sessions (read the transcript, continue headless), its
+Markdown files in a WYSIWYG editor (images, Mermaid diagrams, math) and the session management
+changes with undo.
+
+From a checkout on Linux with Nix:
+
+```sh
+bin/pi-one-gui           # builds the web GUI and the window on first use, then opens it
+```
+
+Without the native window: `npm run gui:build` once, then `npm run gui` opens it in your browser.
+Either way, a small local server (`hubd`, only on 127.0.0.1, with a session token) runs the hub as
+`pi --mode rpc`. Only one hub runs at a time: while the GUI is open, `pi` in a terminal says
+so instead of starting a second hub (and the other way round). `pi install` does not build the
+GUI; use a checkout for it.
 
 ## Security
 
@@ -78,10 +134,11 @@ Without it, everything uses the model selected in pi.
 ## Roadmap
 
 - **Next:** a `with_secret` tool (keys from your keystore go straight into a command, the model
-  only sees names) and GitHub tools on top of it; Claude Code sessions as focusable nodes.
-- **Later:** a GUI for opening node sessions and reading and editing their Markdown files, a
-  daemon for laptop and server, Telegram, e-mail, scheduled jobs, rebalancing of the graph and
-  self-extension.
+  only sees names) and GitHub tools on top of it; Claude Code sessions as focusable nodes; moving
+  open tasks along when nodes merge; merge suggestions for project nodes in different folders.
+- **GUI, next:** Claude Code in terminal tabs, drag and drop in the graph and tree (move nodes,
+  merge by dropping one on another).
+- **Later:** a daemon for laptop and server, Telegram, e-mail, scheduled jobs and self-extension.
 
 ## License
 
