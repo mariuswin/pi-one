@@ -42,7 +42,7 @@ Requirements: Linux or macOS, Node ≥ 22.19 (24 recommended), pi 1.8.0, and opt
 (Beads) 1.4.0 for tasks and `rg` (ripgrep) for fast note search.
 
 ```sh
-pi install git:github.com/<owner>/pi-one   # or: pi install /path/to/pi-one
+pi install git:github.com/mariuswin/pi-one   # or: pi install /path/to/pi-one
 ```
 
 Start `pi` as usual. The status line shows `◆ hub · 0 nodes`. Everything works without `bd`; task
@@ -61,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/inst
 **Nix / NixOS:** this repo's flake packages the pinned release binary:
 
 ```sh
-nix profile install github:<owner>/pi-one#bd
+nix profile install github:mariuswin/pi-one#bd
 # or, in a checkout: nix develop   (node 24, ripgrep, git, tmux, bd)
 ```
 
@@ -144,8 +144,8 @@ When a task is done and a task of **another** node becomes ready, the hub shows 
 
 Every node with tasks gets a generated file in the
 [Obsidian Tasks](https://publish.obsidian.md/tasks/) Dataview format:
-`<default vault>/Aufgaben/<slug>.md`, or `~/.pi/hub/views/<slug>.md` without a vault. Set
-`PI_HUB_TASKS_FOLDER` to use another folder name than `Aufgaben`.
+`<default vault>/Tasks/<slug>.md`, or `~/.pi/hub/views/<slug>.md` without a vault. Set
+`PI_HUB_TASKS_FOLDER` to use another folder name than `Tasks`.
 
 ```markdown
 - [ ] Build v2  [id:: hub-kfo]  [dependsOn:: hub-f50]
@@ -206,7 +206,7 @@ A pack is loaded only if its tests pass. The pack format is described in
 `/vault scan <dir>` looks for folders that look like vaults (many `.md` files, `.obsidian/`,
 frontmatter, wikilinks) and asks before adding each. Every vault becomes its own `notes` node with
 `cwd` on the vault. `/vault new <dir>` creates a vault with `00 Inbox`, `10 Projects`, `20 Areas`,
-`30 Resources`, `40 Archive`, `Templates`, `Aufgaben` and `Index.md`.
+`30 Resources`, `40 Archive`, `Templates`, `Tasks` and `Index.md`.
 
 `/vault structure <slug>` lets the notes node propose folders, moves, frontmatter and index notes.
 You see the diff first; if the vault is not a git repo, pi-one offers to create one and snapshots

@@ -19,7 +19,7 @@ interface Snapshot {
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 /**
- * Generated Markdown task lists, one file per node: <default vault>/Aufgaben/<slug>.md, or
+ * Generated Markdown task lists, one file per node: <default vault>/Tasks/<slug>.md, or
  * ~/.pi/hub/views/<slug>.md without a vault. A watcher applies unambiguous edits back to Beads.
  */
 export class TaskViews {

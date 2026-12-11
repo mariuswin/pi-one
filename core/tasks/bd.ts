@@ -9,7 +9,7 @@ export const BD_INSTALL_HINT =
 	`Beads (bd) ${BD_VERSION} is not installed. Install the release binary, e.g.\n` +
 	`  curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash\n` +
 	`  or: npm install -g @beads/bd@${BD_VERSION}   or: brew install beads\n` +
-	`  Nix users: nix profile install <pi-one checkout>#bd\n` +
+	`  Nix users: nix profile install github:mariuswin/pi-one#bd\n` +
 	`The rest of the hub keeps working without it.`;
 
 export class BdMissingError extends Error {

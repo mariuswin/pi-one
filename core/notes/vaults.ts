@@ -121,7 +121,7 @@ export function scanForVaults(root: string, opts: { maxDepth?: number; minScore?
 	return kept.filter((c) => c.hasObsidian || !kept.some((o) => o !== c && inside(c, o))).sort((a, b) => b.score - a.score);
 }
 
-export const TASKS_FOLDER = process.env.PI_HUB_TASKS_FOLDER ?? "Aufgaben";
+export const TASKS_FOLDER = process.env.PI_HUB_TASKS_FOLDER ?? "Tasks";
 
 /** Default layout of a new vault. */
 export const VAULT_LAYOUT: { path: string; content?: string }[] = [
