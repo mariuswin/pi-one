@@ -1,0 +1,304 @@
+import type { Model } from "@earendil-works/pi-ai";
+import {
+	type AgentSession,
+	type AgentSessionEvent,
+	createAgentSession,
+	DefaultResourceLoader,
+	getAgentDir,
+	type ModelRuntime,
+	SessionManager,
+	SettingsManager,
+	type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import type { GraphStore } from "../graph/store.ts";
+import type { NodeRow } from "../graph/types.ts";
+import { type KindTemplate, loadKinds, matchesPattern } from "./kinds.ts";
+import { resolveModelClass } from "./models.ts";
+
+/** Custom entry written into every node session so that any pi instance can recognize it. */
+export const NODE_MARKER = "pi-one-node";
+
+export type NodeEvent =
+	| { type: "turn_start"; node: NodeRow; prompt: string }
+	| { type: "text_delta"; node: NodeRow; delta: string }
+	| { type: "thinking"; node: NodeRow }
+	| { type: "tool_start"; node: NodeRow; toolCallId: string; name: string; args: unknown }
+	| { type: "tool_end"; node: NodeRow; toolCallId: string; name: string; isError: boolean }
+	| { type: "turn_end"; node: NodeRow; result: NodeTurnResult };
+
+export interface NodeTurnResult {
+	nodeId: string;
+	slug: string;
+	prompt: string;
+	text: string;
+	aborted: boolean;
+	error?: string;
+	tokens: number | null;
+	contextWindow: number | null;
+	toolCalls: number;
+	modelNote?: string;
+}
+
+export interface NodeRuntimeOptions {
+	graph: GraphStore;
+	/** Lazily creates the shared ModelRuntime for all node sessions. */
+	modelRuntime: () => Promise<ModelRuntime>;
+	/** Model used when a model class is not configured (the model selected in pi). */
+	fallbackModel: () => Model<any> | undefined;
+	/** Hub tools that every node gets (remember, task_*, notes_search, ...). */
+	sharedTools: (node: NodeRow) => ToolDefinition[];
+	/** True for extension paths that must not load in node sessions (the hub extension itself). */
+	isHubExtension: (path: string) => boolean;
+	/** Extra system-prompt text per node (identity, parent context). */
+	nodeContext?: (node: NodeRow) => string;
+	kinds?: Map<string, KindTemplate>;
+	agentDir?: string;
+	/** Session directory override (tests). Default: pi's per-cwd session dir, so `pi -r` finds nodes. */
+	sessionDir?: string;
+}
+
+interface OpenNode {
+	session: AgentSession;
+	lastUsed: number;
+	modelNote?: string;
+}
+
+/**
+ * Owns the AgentSessions of graph nodes. At most one node turn runs at a time.
+ * No TUI or extension-API coupling: events go out through callbacks.
+ */
+export class NodeRuntime {
+	private readonly open = new Map<string, OpenNode>();
+	private readonly opening = new Map<string, Promise<OpenNode>>();
+	private active: { nodeId: string; session: AgentSession } | undefined;
+	private readonly kinds: Map<string, KindTemplate>;
+
+	constructor(private readonly opts: NodeRuntimeOptions) {
+		this.kinds = opts.kinds ?? loadKinds();
+	}
+
+	get busy(): boolean {
+		return this.active !== undefined;
+	}
+
+	get activeNodeId(): string | undefined {
+		return this.active?.nodeId;
+	}
+
+	kind(kind: string): KindTemplate | undefined {
+		return this.kinds.get(kind);
+	}
+
+	kindNames(): string[] {
+		return [...this.kinds.keys()];
+	}
+
+	isOpen(nodeId: string): boolean {
+		return this.open.has(nodeId);
+	}
+
+	/** Opens (or creates) the session of a node. */
+	async openNode(nodeId: string): Promise<AgentSession> {
+		const existing = this.open.get(nodeId);
+		if (existing) {
+			existing.lastUsed = Date.now();
+			return existing.session;
+		}
+		let p = this.opening.get(nodeId);
+		if (!p) {
+			p = this.doOpen(nodeId).finally(() => this.opening.delete(nodeId));
+			this.opening.set(nodeId, p);
+		}
+		return (await p).session;
+	}
+
+	private async doOpen(nodeId: string): Promise<OpenNode> {
+		const { graph } = this.opts;
+		let node = graph.requireNode(nodeId);
+		const cwd = node.cwd ?? process.cwd();
+		const agentDir = this.opts.agentDir ?? getAgentDir();
+		const kind = this.kinds.get(node.kind) ?? this.kinds.get("general");
+
+		let sm: SessionManager;
+		let fresh = false;
+		if (node.session_file) {
+			sm = SessionManager.open(node.session_file, this.opts.sessionDir);
+		} else {
+			sm = SessionManager.create(cwd, this.opts.sessionDir);
+			fresh = true;
+			node = graph.updateNode(node.id, { sessionFile: sm.getSessionFile() ?? null });
+		}
+
+		const settingsManager = SettingsManager.create(cwd, agentDir);
+		const append: string[] = [];
+		if (kind?.systemPrompt) append.push(kind.systemPrompt);
+		const extra = this.opts.nodeContext?.(node);
+		if (extra) append.push(extra);
+		const resourceLoader = new DefaultResourceLoader({
+			cwd,
+			agentDir,
+			settingsManager,
+			appendSystemPrompt: append,
+			extensionsOverride: (base) => ({
+				...base,
+				extensions: base.extensions.filter((e) => !this.opts.isHubExtension(e.path)),
+			}),
+		});
+		await resourceLoader.reload();
+
+		const modelRuntime = await this.opts.modelRuntime();
+		const resolved = resolveModelClass(node.model_class, modelRuntime, this.opts.fallbackModel());
+
+		const { session } = await createAgentSession({
+			cwd,
+			agentDir,
+			modelRuntime,
+			model: resolved.model,
+			thinkingLevel: resolved.thinking,
+			settingsManager,
+			resourceLoader,
+			sessionManager: sm,
+			customTools: this.opts.sharedTools(node),
+		});
+		await session.bindExtensions({ mode: "print" });
+
+		if (kind) {
+			const filtered = session
+				.getAllTools()
+				.filter((t) => {
+					const src = t.sourceInfo.source;
+					// Built-in and hub tools follow the kind's allowlist; other extensions' tools stay enabled.
+					if (src === "builtin" || src === "sdk") return matchesPattern(t.name, kind.tools);
+					return true;
+				})
+				.map((t) => t.name);
+			session.setActiveToolsByName(filtered);
+		}
+
+		if (fresh) {
+			sm.appendCustomEntry(NODE_MARKER, { nodeId: node.id, slug: node.slug, kind: node.kind });
+			session.setSessionName(`[hub] ${node.title}`);
+		}
+
+		const entry: OpenNode = { session, lastUsed: Date.now(), modelNote: resolved.fallback };
+		this.open.set(nodeId, entry);
+		return entry;
+	}
+
+	/**
+	 * Sends a prompt to a node and streams events. Rejects if another node turn is running.
+	 * Resolves when the node has settled.
+	 */
+	async prompt(nodeId: string, text: string, onEvent?: (e: NodeEvent) => void): Promise<NodeTurnResult> {
+		if (this.active) {
+			const busyNode = this.opts.graph.getNode(this.active.nodeId);
+			throw new Error(`Node "${busyNode?.slug ?? this.active.nodeId}" is still working. Wait or abort it first.`);
+		}
+		const node = this.opts.graph.assertFocusable(nodeId);
+		// Reserve the slot before any await so two prompts cannot both start.
+		this.active = { nodeId, session: undefined as unknown as AgentSession };
+		let unsubscribe: (() => void) | undefined;
+		let text_ = "";
+		let toolCalls = 0;
+		let error: string | undefined;
+		let aborted = false;
+		try {
+			const session = await this.openNode(nodeId);
+			this.active.session = session;
+			const entry = this.open.get(nodeId)!;
+			onEvent?.({ type: "turn_start", node, prompt: text });
+			unsubscribe = session.subscribe((ev: AgentSessionEvent) => {
+				if (ev.type === "message_update") {
+					const a = ev.assistantMessageEvent;
+					if (a.type === "text_delta") onEvent?.({ type: "text_delta", node, delta: a.delta });
+					else if (a.type === "thinking_delta") onEvent?.({ type: "thinking", node });
+				} else if (ev.type === "tool_execution_start") {
+					toolCalls++;
+					onEvent?.({ type: "tool_start", node, toolCallId: ev.toolCallId, name: ev.toolName, args: ev.args });
+				} else if (ev.type === "tool_execution_end") {
+					onEvent?.({ type: "tool_end", node, toolCallId: ev.toolCallId, name: ev.toolName, isError: ev.isError });
+				} else if (ev.type === "agent_settled") {
+					aborted = ev.aborted;
+				}
+			});
+			const before = session.messages.length;
+			try {
+				await session.prompt(text, { source: "extension" });
+			} catch (e) {
+				error = (e as Error).message;
+			}
+			const last = session.messages.slice(before).filter((m) => m.role === "assistant").at(-1) as
+				| { stopReason?: string; errorMessage?: string }
+				| undefined;
+			if (last?.stopReason === "aborted") aborted = true;
+			if (last?.stopReason === "error" && !error) error = last.errorMessage ?? "model error";
+			text_ = session.getLastAssistantText() ?? "";
+			if (session.messages.length === before) text_ = "";
+			const usage = session.getContextUsage();
+			this.opts.graph.touch(nodeId, usage?.tokens ?? undefined);
+			entry.lastUsed = Date.now();
+			const result: NodeTurnResult = {
+				nodeId,
+				slug: node.slug,
+				prompt: text,
+				text: text_,
+				aborted,
+				error,
+				tokens: usage?.tokens ?? null,
+				contextWindow: usage?.contextWindow ?? null,
+				toolCalls,
+				modelNote: entry.modelNote,
+			};
+			entry.modelNote = undefined;
+			onEvent?.({ type: "turn_end", node, result });
+			return result;
+		} finally {
+			unsubscribe?.();
+			this.active = undefined;
+		}
+	}
+
+	/** Aborts the running node turn, if any. */
+	async abort(): Promise<void> {
+		const s = this.active?.session;
+		if (s) await s.abort();
+	}
+
+	usage(nodeId: string): { tokens: number | null; contextWindow: number; percent: number | null } | undefined {
+		return this.open.get(nodeId)?.session.getContextUsage();
+	}
+
+	modelOf(nodeId: string): string | undefined {
+		const m = this.open.get(nodeId)?.session.model;
+		return m ? `${m.provider}/${m.id}` : undefined;
+	}
+
+	dispose(nodeId: string): void {
+		if (this.active?.nodeId === nodeId) return;
+		const e = this.open.get(nodeId);
+		if (!e) return;
+		e.session.dispose();
+		this.open.delete(nodeId);
+	}
+
+	/** Disposes sessions idle for longer than maxIdleMs (except the running one). */
+	disposeIdle(maxIdleMs: number): string[] {
+		const cutoff = Date.now() - maxIdleMs;
+		const closed: string[] = [];
+		for (const [id, e] of this.open) {
+			if (e.lastUsed < cutoff && this.active?.nodeId !== id) {
+				this.dispose(id);
+				closed.push(id);
+			}
+		}
+		return closed;
+	}
+
+	async disposeAll(): Promise<void> {
+		await this.abort();
+		for (const id of [...this.open.keys()]) {
+			this.open.get(id)?.session.dispose();
+			this.open.delete(id);
+		}
+	}
+}
