@@ -22,6 +22,8 @@ import { FOCUS_ENTRY, HubState } from "./state.ts";
 import { registerVaultCommands } from "./notes.ts";
 import { registerPrivacyCommands, runOnboarding } from "./privacy.ts";
 import { registerHubTools } from "./hub-tools.ts";
+import { guiStream, registerGuiCommands } from "./gui.ts";
+import { acquireLock } from "../core/lock.ts";
 import { attachRuleEvents, registerRuleCommands } from "./rules.ts";
 import { attachTaskEvents, registerTaskCommands } from "./tasks.ts";
 
@@ -39,6 +41,7 @@ export default function piOne(pi: ExtensionAPI): void {
 	registerRuleCommands(pi, st);
 	registerPrivacyCommands(pi, st, slugCompletions(st), () => updateStatus(st));
 	registerVaultCommands(pi, st, (node, text, ctx, opts) => runNodeTurn(pi, st, node, text, ctx, opts), () => updateStatus(st));
+	registerGuiCommands(pi, st);
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (pi.getFlag("no-hub")) return;
@@ -57,6 +60,14 @@ export default function piOne(pi: ExtensionAPI): void {
 			return;
 		}
 		await st.close();
+		// One hub at a time: the TUI and the GUI (pi under hubd) must not run node sessions together.
+		const lock = acquireLock("hub", process.env.PI_ONE_GUI ? "gui" : "tui");
+		if (!lock.ok) {
+			const who = lock.holder.owner === "gui" ? "the pi-one GUI" : "another pi hub session";
+			ctx.ui.notify(`pi-one: ${who} is running (pid ${lock.holder.pid}). This session runs without the hub; close the other one first.`, "warning");
+			return;
+		}
+		st.releaseLock = lock.release;
 		const hub = st.open(ctx, true);
 		st.mode = "hub";
 		if (file) writeHubState({ hubSessionFile: file });
@@ -75,6 +86,16 @@ export default function piOne(pi: ExtensionAPI): void {
 		attachRuleEvents(pi, st);
 		// Tell the user once if bd is missing; everything else keeps working.
 		void hub.tasks().catch((e: Error) => ctx.ui.notify(e.message, "warning"));
+		// Automatic session management: never touches the focused node; reports what it did.
+		hub.lifecycle.protect = () => [st.focusId, ...st.guiOpen];
+		hub.events.on("graph_changed", ({ events, text }) => {
+			// Undo reports itself through the command or tool that asked for it.
+			if (events.length) (st.ctx ?? ctx).ui.notify(`Sessions: ${text}. /changes lists all, /undo <id> reverts.`, "info");
+			void updateStatus(st);
+		});
+		const sweep = () => void hub.lifecycle.enqueue("sweep", () => hub.lifecycle.sweep());
+		st.timers.push(setTimeout(sweep, 15_000));
+		st.timers.push(setInterval(sweep, hub.lifecycle.config().sweepMinutes * 60_000));
 		hub.approver = (node, folder) =>
 			(st.ctx ?? ctx).ui.confirm(`Allow node "${node.slug}" to write in ${folder}?`, "It wants to change files outside its own folder. A yes is remembered for this folder.");
 		// First start: set up private folders and import existing sessions (every step asks first).
@@ -123,6 +144,7 @@ export default function piOne(pi: ExtensionAPI): void {
 				ready: tasks,
 				vaults: st.hub.graph.listVaults(),
 				tasksNote: note,
+				changes: st.hub.lifecycle.recent({ since: new Date(Date.now() - 86_400_000).toISOString(), limit: 8 }),
 			});
 		} else if (st.mode === "node" && st.self && st.hub) {
 			const kind = st.hub.kinds.get(st.self.kind);
@@ -158,6 +180,8 @@ export async function runNodeTurn(
 	let current = "";
 	const tools: string[] = [];
 	let requestRender: (() => void) | undefined;
+	// GUI (RPC mode): stream as JSON events instead of a terminal widget.
+	const gui = ctx.mode !== "tui" ? guiStream(ctx, "node", node.slug) : undefined;
 	if (ctx.hasUI) {
 		ctx.ui.setWidget(STREAM_WIDGET, (tui, theme) => {
 			requestRender = () => tui.requestRender();
@@ -189,7 +213,9 @@ export async function runNodeTurn(
 				current = `${e.name} ${summarizeArgs(e.args)}`;
 			} else if (e.type === "tool_end") current = "";
 			requestRender?.();
+			gui?.update(streamed, current || undefined);
 		}, opts);
+		gui?.done(result.error, result.text);
 		const details: NodeReplyDetails = {
 			slug: node.slug,
 			title: node.title,
@@ -204,11 +230,11 @@ export async function runNodeTurn(
 		};
 		// quiet: called from a hub tool; the reply becomes the tool result instead of a message.
 		if (!opts.quiet) pi.sendMessage({ customType: NODE_REPLY_TYPE, content: result.text || (result.aborted ? "(aborted)" : "(no text reply)"), display: true, details });
-		st.dirty.add(node.id);
 		logEvent("routing", { action: "reply", from: node.slug, aborted: result.aborted, error: result.error ?? null, toolCalls: result.toolCalls });
 		return result;
 	} catch (e) {
 		ctx.ui.notify(`${node.slug}: ${(e as Error).message}`, "error");
+		gui?.done((e as Error).message);
 		return undefined;
 	} finally {
 		unsubEsc();
@@ -226,7 +252,8 @@ function summarizeArgs(args: unknown): string {
 
 export async function updateStatus(st: HubState): Promise<void> {
 	const ctx = st.ctx;
-	if (!ctx?.hasUI || st.mode !== "hub" || !st.hub) return;
+	// The status line is a terminal widget; the GUI reads the graph itself.
+	if (!ctx?.hasUI || ctx.mode !== "tui" || st.mode !== "hub" || !st.hub) return;
 	const { tasks } = await st.hub.readyTasks().catch(() => ({ tasks: [] as unknown[] }));
 	const f = st.focus;
 	let line: string;
@@ -268,14 +295,14 @@ function report(ctx: ExtensionContext, e: unknown): void {
 	ctx.ui.notify(msg, "error");
 }
 
+/** Leaving a node: refresh its summary and let the session management look at it (background). */
 export async function leaveFocus(st: HubState): Promise<void> {
 	const prev = st.focus;
-	if (prev && st.dirty.has(prev.id) && st.hub) {
-		st.dirty.delete(prev.id);
-		const hub = st.hub;
-		// Background refresh of L0/L1 with the cheap model; failures are only logged.
-		void hub.summarize(prev.id).catch((e: Error) => logEvent("routing", { action: "summary_failed", node: prev.slug, error: e.message }));
-	}
+	const hub = st.hub;
+	if (!prev || !hub) return;
+	const id = prev.id;
+	// Runs after the focus changed, so the node is no longer protected.
+	setTimeout(() => void hub.lifecycle.enqueue(`maintain ${prev.slug}`, () => hub.lifecycle.maintainNode(id)), 0);
 }
 
 function registerNodeCommands(pi: ExtensionAPI, st: HubState): void {
@@ -412,8 +439,47 @@ function registerNodeCommands(pi: ExtensionAPI, st: HubState): void {
 				if (!n) return ctx.ui.notify("Usage: /summarize <slug> (or focus a node)", "warning");
 				ctx.ui.notify(`Summarizing ${n.slug}…`, "info");
 				const s = await st.hub.summarize(n.id);
-				st.dirty.delete(n.id);
 				showView(pi, `Summary · ${n.slug}`, [`L0: ${s.summary_l0 ?? ""}`, "", `L1: ${s.summary_l1 ?? ""}`]);
+			} catch (e) {
+				report(ctx, e);
+			}
+		},
+	});
+
+	pi.registerCommand("changes", {
+		description: "What the automatic session management did (merge, split, compact, dormant, archive), with ids for /undo",
+		handler: async (args, ctx) => {
+			if (!requireHub(st, ctx)) return;
+			const hub = st.hub;
+			const n = args.trim() ? hub.graph.getBySlug(args.trim()) : undefined;
+			const lines = n
+				? hub.graph.lifecycleEvents({ nodeId: n.id, includeUndone: true }).map((e) => `${e.id} · ${e.at.slice(0, 16).replace("T", " ")} · ${hub.lifecycle.describe(e)}${e.undone_at ? " · undone" : ""}`)
+				: hub.lifecycle.recent({ limit: 40, includeUndone: true });
+			showView(pi, "Session changes", lines.length ? lines : ["No changes yet."]);
+		},
+	});
+
+	pi.registerCommand("undo", {
+		description: "Undo one change of the session management: /undo <id> (ids from /changes)",
+		handler: async (args, ctx) => {
+			if (!requireHub(st, ctx)) return;
+			try {
+				ctx.ui.notify(st.hub.lifecycle.undo(args.trim()), "info");
+				await updateStatus(st);
+			} catch (e) {
+				report(ctx, e);
+			}
+		},
+	});
+
+	pi.registerCommand("restore", {
+		description: "Bring an archived or dormant node back",
+		getArgumentCompletions: slugCompletions(st, true),
+		handler: async (args, ctx) => {
+			if (!requireHub(st, ctx)) return;
+			try {
+				ctx.ui.notify(st.hub.lifecycle.restore(st.hub.graph.requireSlug(args.trim())), "info");
+				await updateStatus(st);
 			} catch (e) {
 				report(ctx, e);
 			}
@@ -433,11 +499,10 @@ function registerNodeCommands(pi: ExtensionAPI, st: HubState): void {
 					`The node stays in the graph and its session file is kept.${kids.length ? ` Its ${kids.length} child node(s) stay active.` : ""}`,
 				);
 				if (!ok) return;
-				st.hub.graph.archive(n.id);
-				st.hub.runtime?.dispose(n.id);
 				if (st.focusId === n.id) st.setFocus(undefined, "archive");
+				const e = st.hub.lifecycle.setStatus(n, "archived", "by command", false);
 				logEvent("routing", { action: "archive", node: n.slug });
-				ctx.ui.notify(`Archived ${n.slug}.`, "info");
+				ctx.ui.notify(`Archived ${n.slug}. /undo ${e.id} brings it back.`, "info");
 				await updateStatus(st);
 			} catch (e) {
 				report(ctx, e);

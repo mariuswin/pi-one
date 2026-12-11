@@ -11,5 +11,5 @@
     "noUncheckedIndexedAccess": true,
     "types": ["node"]
   },
-  "include": ["core", "extension", "test", "spikes", "vitest.config.ts"]
+  "include": ["core", "extension", "hubd", "test", "spikes", "vitest.config.ts"]
 }

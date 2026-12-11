@@ -21,24 +21,31 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest --run",
-    "check": "tsc --noEmit && vitest --run"
+    "check": "tsc --noEmit && vitest --run",
+    "hubd": "node --experimental-transform-types --no-warnings hubd/main.ts",
+    "gui": "node --experimental-transform-types --no-warnings hubd/main.ts --open",
+    "gui:build": "npm --prefix gui ci && npm --prefix gui run build",
+    "app:build": "cargo build --release --manifest-path gui/src-tauri/Cargo.toml",
+    "app": "gui/src-tauri/target/release/pi-one-gui"
   },
   "dependencies": {
-    "clingo-wasm": "0.6.0"
+    "clingo-wasm": "0.6.0",
+    "ws": "8.23.2"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-agent-core": "*",
+    "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-tui": "*",
     "typebox": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@earendil-works/pi-tui": "1.8.0",
     "@types/node": "22.19.19",
+    "@types/ws": "8.18.2",
     "typebox": "1.3.27",
     "typescript": "5.9.3",
     "vitest": "4.1.12"

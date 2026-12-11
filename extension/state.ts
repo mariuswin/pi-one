@@ -34,9 +34,13 @@ export class HubState {
 	self: NodeRow | undefined;
 	focusId: string | undefined;
 	ctx: ExtensionContext | undefined;
-	/** Nodes with turns since their last summary (auto-summarize on focus change). */
-	readonly dirty = new Set<string>();
 	timers: NodeJS.Timeout[] = [];
+	/** Nodes open in GUI tabs (hubd): protected from the session management like the focus. */
+	guiOpen = new Set<string>();
+	/** A running /claude command (GUI). */
+	claudeRun: AbortController | undefined;
+	/** Releases the single-hub lock. */
+	releaseLock: (() => void) | undefined;
 
 	constructor(readonly pi: ExtensionAPI) {}
 
@@ -68,6 +72,9 @@ export class HubState {
 		const h = this.hub;
 		this.hub = undefined;
 		this.mode = "off";
+		this.claudeRun?.abort();
 		await h?.dispose();
+		this.releaseLock?.();
+		this.releaseLock = undefined;
 	}
 }
