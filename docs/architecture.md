@@ -122,11 +122,22 @@ Hub only:
 
 | Tool | Purpose |
 | --- | --- |
-| `node_send` | Send a message to a node and get its reply (focus stays). |
+| `node_send` | Send a message to a node and get its reply (focus stays). One node at a time, see below. |
 | `node_focus` | Hand the conversation to a node (empty slug: back to the hub). |
 | `node_create` | Create a node; private by default inside private folders. Returns the existing node of a folder, or restores an archived one. |
 | `graph_changes`, `graph_undo`, `node_restore` | Show and undo what the session management did; bring an archived node back. |
 | `claude_code` | Delegate to Claude Code: `claude -p --output-format stream-json` in the node's folder, inside the node's sandbox plus `~/.claude` and `~/.claude.json` (its login and sessions). Continues the node's latest Claude Code session unless `new_session`; `permission_mode` `auto` (default), `acceptEdits` or `plan`. Refused for private nodes. Every call is logged with session id and cost. |
+
+**One node turn at a time.** The node runtime runs at most one node turn in the whole graph
+(`NodeRuntime.busy`). While a node works, `node_send` to any other node fails with the rule
+`node-busy`; `/ask`, `/vault structure`, opening a node's history and input for another focused
+node are refused the same way (input for the node that is working is queued into its turn as
+steering). This is
+intended: abort and steer act on the one running turn, its streamed output and its permission
+questions (writes outside the node's folder) are unambiguous, and the cost of a fan-out stays
+visible. To combine several nodes, the hub sends to them one after another; each `node_send`
+returns only when that node has finished. Parallel node turns are not implemented.
+`claude_code` runs outside this slot.
 
 The bundled skill `skills/delegate-to-claude-code` tells the hub model how to brief Claude Code
 (goal, context, scope, what "done" means, git policy, nothing private) and how to check its answer.
