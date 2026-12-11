@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { GraphStore } from "../core/graph/store.ts";
 import { loadKinds, matchesPattern, parseFrontmatter } from "../core/runtime/kinds.ts";
@@ -48,12 +48,12 @@ async function setup() {
 		sharedTools: () => [],
 		isHubExtension: () => false,
 	});
-	return { l, faux, graph, runtime };
+	return { l, faux, graph, runtime, modelRuntime };
 }
 
 describe("NodeRuntime", () => {
 	it("creates a session, streams, persists and reopens", async () => {
-		const { l, faux, graph, runtime } = await setup();
+		const { l, faux, graph, runtime, modelRuntime } = await setup();
 		writeModels(l.hub, { strong: { provider: "faux", model: "strong-1" } });
 		const node = graph.createNode({ kind: "coding", title: "Repo", cwd: l.work, modelClass: "strong" });
 		faux.setResponses([fauxAssistantMessage("first answer")]);
@@ -74,13 +74,23 @@ describe("NodeRuntime", () => {
 		expect(content).toContain(NODE_MARKER);
 		expect(content).toContain("[hub] Repo");
 
+		// Switching the class to another provider applies on the next turn of the open node.
+		const other = fauxProvider({ provider: "faux-b", models: [{ id: "b-1" }] });
+		modelRuntime.registerNativeProvider(other.provider);
+		await modelRuntime.setRuntimeApiKey("faux-b", "test");
+		writeModels(l.hub, { strong: { provider: "faux-b", model: "b-1" } });
+		other.setResponses([fauxAssistantMessage("from b")]);
+		expect((await runtime.prompt(node.id, "switch")).text).toBe("from b");
+		expect(runtime.modelOf(node.id)).toBe("faux-b/b-1");
+		writeModels(l.hub, { strong: { provider: "faux", model: "strong-1" } });
+
 		runtime.dispose(node.id);
 		expect(runtime.isOpen(node.id)).toBe(false);
 		faux.setResponses([fauxAssistantMessage("second answer")]);
 		const r2 = await runtime.prompt(node.id, "again");
 		expect(r2.text).toBe("second answer");
 		const session = await runtime.openNode(node.id);
-		expect(session.messages.filter((m) => m.role === "user")).toHaveLength(2);
+		expect(session.messages.filter((m) => m.role === "user")).toHaveLength(3);
 		await runtime.disposeAll();
 	});
 

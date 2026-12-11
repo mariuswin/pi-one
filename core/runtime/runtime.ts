@@ -61,6 +61,7 @@ interface OpenNode {
 	session: AgentSession;
 	lastUsed: number;
 	modelNote?: string;
+	lastFallback?: string;
 }
 
 /**
@@ -180,7 +181,7 @@ export class NodeRuntime {
 			session.setSessionName(`[hub] ${node.title}`);
 		}
 
-		const entry: OpenNode = { session, lastUsed: Date.now(), modelNote: resolved.fallback };
+		const entry: OpenNode = { session, lastUsed: Date.now(), modelNote: resolved.fallback, lastFallback: resolved.fallback };
 		this.open.set(nodeId, entry);
 		return entry;
 	}
@@ -206,6 +207,7 @@ export class NodeRuntime {
 			const session = await this.openNode(nodeId);
 			this.active.session = session;
 			const entry = this.open.get(nodeId)!;
+			await this.applyModelClass(node, session, entry);
 			onEvent?.({ type: "turn_start", node, prompt: text });
 			unsubscribe = session.subscribe((ev: AgentSessionEvent) => {
 				if (ev.type === "message_update") {
@@ -286,6 +288,17 @@ export class NodeRuntime {
 
 	usage(nodeId: string): { tokens: number | null; contextWindow: number; percent: number | null } | undefined {
 		return this.open.get(nodeId)?.session.getContextUsage();
+	}
+
+	/** Re-reads models.json before each turn, so a changed class applies without reopening the node. */
+	private async applyModelClass(node: NodeRow, session: AgentSession, entry: OpenNode): Promise<void> {
+		const resolved = resolveModelClass(node.model_class, await this.opts.modelRuntime(), this.opts.fallbackModel());
+		// Report a fallback once per change, not on every turn.
+		if (resolved.fallback !== entry.lastFallback) entry.modelNote = resolved.fallback;
+		entry.lastFallback = resolved.fallback;
+		const cur = session.model;
+		if (resolved.model && (cur?.provider !== resolved.model.provider || cur?.id !== resolved.model.id)) await session.setModel(resolved.model);
+		if (resolved.thinking && session.thinkingLevel !== resolved.thinking) session.setThinkingLevel(resolved.thinking);
 	}
 
 	modelOf(nodeId: string): string | undefined {
