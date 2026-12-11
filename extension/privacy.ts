@@ -1,9 +1,10 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { join, resolve } from "node:path";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { planImport, renderPlan, scanClaudeSessions, scanPiSessions } from "../core/import/sessions.ts";
-import { loadPolicy, nodeAccess, tooBroad } from "../core/policy/access.ts";
+import { loadPolicy, nodeAccess, real, savePolicy, tooBroad } from "../core/policy/access.ts";
+import { writeHubState } from "../core/paths.ts";
 import { findBwrap } from "../core/policy/sandbox.ts";
 import { parseArgs } from "./args.ts";
 import { showView } from "./render.ts";
@@ -22,39 +23,11 @@ export function registerPrivacyCommands(pi: ExtensionAPI, st: HubState, slugs: C
 	};
 
 	pi.registerCommand("onboard", {
-		description: "Start with pi-one: import existing pi and Claude Code sessions as nodes: /onboard [--summarize] [--no-pi] [--no-claude]",
+		description: "Set up pi-one: choose private folders, import existing pi and Claude Code sessions as nodes",
 		handler: async (args, ctx) => {
-			const hub = hubOnly(ctx);
-			if (!hub) return;
-			const p = parseArgs(args, ["summarize", "no-pi", "no-claude"]);
-			ctx.ui.notify("Reading session lists …", "info");
-			const found = [...(p.flags["no-pi"] ? [] : scanPiSessions()), ...(p.flags["no-claude"] ? [] : scanClaudeSessions())];
-			const plan = planImport(hub.graph, found);
-			if (!plan.projects.length) {
-				showView(pi, "Import", ["Nothing new to import.", ...renderPlan(plan)]);
-				return;
-			}
-			showView(pi, `Import · ${plan.projects.length} projects`, [
-				...renderPlan(plan),
-				"",
-				"Session files are only read, never changed. Nodes see their own folder only; grant more with /grant.",
-			]);
-			const total = plan.projects.reduce((n, x) => n + x.sessions.length, 0);
-			if (!(await ctx.ui.confirm("Import sessions?", `Create or extend ${plan.projects.length} nodes from ${total} sessions?`))) return;
-			const res = hub.importSessions(plan);
-			ctx.ui.notify(`Imported ${res.attached} sessions into ${plan.projects.length} nodes (${res.created.length} new).`, "info");
-			if (p.flags.summarize) {
-				let i = 0;
-				for (const n of res.created) {
-					i++;
-					ctx.ui.notify(`Summarizing ${n.slug} (${i}/${res.created.length}) on the ${hub.graph.isPrivate(n.id) ? "private" : "cheap"} model …`, "info");
-					try {
-						await hub.summarizeImported(n.id);
-					} catch (e) {
-						ctx.ui.notify(`${n.slug}: ${(e as Error).message}`, "warning");
-					}
-				}
-			}
+			if (!hubOnly(ctx)) return;
+			const p = parseArgs(args, ["no-pi", "no-claude"]);
+			await runOnboarding(pi, st, ctx, { pi: !p.flags["no-pi"], claude: !p.flags["no-claude"] });
 			await refresh();
 		},
 	});
@@ -159,4 +132,82 @@ export function registerPrivacyCommands(pi: ExtensionAPI, st: HubState, slugs: C
 			}
 		},
 	});
+}
+
+/** Lets the user pick private folders (pre-selected: the current policy). Saves policy.json. */
+export async function pickPrivateFolders(ctx: ExtensionContext): Promise<boolean> {
+	const home = homedir();
+	const selected = new Set(loadPolicy().policy.private.map(expand).map(real));
+	let dirs: string[] = [];
+	try {
+		dirs = readdirSync(home, { withFileTypes: true })
+			.filter((d) => d.isDirectory() && !d.name.startsWith("."))
+			.map((d) => join(home, d.name));
+	} catch {
+		// unreadable home: only the current list
+	}
+	const DONE = "✓ Done";
+	const ADD = "+ Add a deeper folder …";
+	for (;;) {
+		// Only folders that exist are listed; selected defaults that do not exist yet stay in the policy.
+		const items = [...new Set([...dirs, ...selected])].filter((p) => existsSync(p)).sort();
+		const label = (p: string) => `${selected.has(p) ? "[x]" : "[ ]"} ${short(p)}`;
+		const choice = await ctx.ui.select(
+			"Which folders are private? Private folders stay on your private model and are hidden from all other nodes. Hidden files, keys and notes vaults are always protected.",
+			[DONE, ...items.map(label), ADD],
+		);
+		if (choice === undefined) return false;
+		if (choice === DONE) break;
+		if (choice === ADD) {
+			const raw = await ctx.ui.input("Private folder", "~/Sync/Private");
+			if (raw?.trim()) {
+				const p = expand(raw.trim());
+				if (existsSync(p)) selected.add(real(p));
+				else ctx.ui.notify(`${p} does not exist.`, "warning");
+			}
+			continue;
+		}
+		const path = items.find((p) => label(p) === choice);
+		if (path) selected.has(path) ? selected.delete(path) : selected.add(path);
+	}
+	const tilde = (p: string) => (p.startsWith(home) ? `~${p.slice(home.length)}` : p);
+	savePolicy({ private: [...selected].sort().map(tilde), extraPrivate: undefined });
+	return true;
+}
+
+/** First start (and /onboard): private folders, then the session import. Asks before every change. */
+export async function runOnboarding(pi: ExtensionAPI, st: HubState, ctx: ExtensionContext, opts: { pi: boolean; claude: boolean } = { pi: true, claude: true }): Promise<void> {
+	const hub = st.hub;
+	if (!hub) return;
+	if (!(await pickPrivateFolders(ctx))) return;
+	writeHubState({ onboarded: new Date().toISOString() });
+	ctx.ui.notify("Reading your pi and Claude Code session lists …", "info");
+	const found = [...(opts.pi ? scanPiSessions() : []), ...(opts.claude ? scanClaudeSessions() : [])];
+	const plan = planImport(hub.graph, found);
+	if (!plan.projects.length) {
+		showView(pi, "Setup done", ["No sessions to import. Create a node with /node <title> --cwd <folder>, or ask the hub which node fits.", ...renderPlan(plan)]);
+		return;
+	}
+	showView(pi, `Import · ${plan.projects.length} projects`, [
+		...renderPlan(plan),
+		"",
+		"Session files are only read, never changed. Each project becomes a node; the newest pi session continues in it.",
+	]);
+	const total = plan.projects.reduce((n, x) => n + x.sessions.length, 0);
+	if (!(await ctx.ui.confirm("Import sessions?", `Create ${plan.projects.length} nodes from ${total} sessions?`))) return;
+	const res = hub.importSessions(plan);
+	ctx.ui.notify(`Imported ${res.attached} sessions into ${plan.projects.length} nodes.`, "info");
+	if (!res.created.length) return;
+	if (!(await ctx.ui.confirm("Write summaries now?", `One model call per node (${res.created.length}). Private nodes use the private model, the others the cheap one.`))) return;
+	let i = 0;
+	for (const n of res.created) {
+		i++;
+		ctx.ui.notify(`Summarizing ${n.slug} (${i}/${res.created.length}) …`, "info");
+		try {
+			await hub.summarizeImported(n.id);
+		} catch (e) {
+			ctx.ui.notify(`${n.slug}: ${(e as Error).message}`, "warning");
+		}
+	}
+	showView(pi, "Setup done", ["Your projects are nodes now. /graph shows the tree, /focus <slug> talks to one; without focus the hub answers."]);
 }

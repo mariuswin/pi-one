@@ -2,18 +2,13 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { NodeRow } from "../graph/types.ts";
 import type { Hub } from "../hub.ts";
-import { nodeAccess, real, within } from "../policy/access.ts";
+import { canRead, nodeAccess } from "../policy/access.ts";
 import { ok } from "../tools.ts";
 import { searchNotes } from "./search.ts";
 
 export function notesTools(hub: Hub, owner: NodeRow | undefined): ToolDefinition[] {
 	// Nodes search only vaults inside their allowlist; the hub searches all.
-	const readable = (path: string) => {
-		if (!owner) return true;
-		const a = nodeAccess(hub.graph, owner);
-		const p = real(path);
-		return [...a.rw, ...a.ro].some((r) => within(p, r));
-	};
+	const readable = (path: string) => !owner || canRead(nodeAccess(hub.graph, owner), path);
 	return [
 		{
 			name: "notes_search",

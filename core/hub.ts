@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
-import { mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { GraphStore } from "./graph/store.ts";
@@ -13,7 +13,8 @@ import { NodeRuntime } from "./runtime/runtime.ts";
 import { summarizeNode } from "./runtime/summaries.ts";
 import { applyImport, type ImportPlan, type ImportResult, readTranscript } from "./import/sessions.ts";
 import { pastSessionTools } from "./import/tools.ts";
-import { privateByPath } from "./policy/access.ts";
+import { privateByPath, tooBroad } from "./policy/access.ts";
+import { logEvent } from "./log.ts";
 import { notesTools } from "./notes/tools.ts";
 import { vaultTitle } from "./notes/vaults.ts";
 import { RuleEngine, type RulesRunResult } from "./rules/engine.ts";
@@ -116,6 +117,7 @@ export class Hub {
 				isHubExtension: opts.isHubExtension,
 				sharedTools: (node) => this.sharedTools(node),
 				nodeContext: (node) => this.nodeContext(node),
+				askWrite: (node, path) => this.approveWrite(node, path),
 			});
 		}
 	}
@@ -222,6 +224,26 @@ export class Hub {
 		const mr = await this.modelRuntime();
 		const s = await summarizeNode(mr, model, node, session.messages, signal);
 		return this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1 });
+	}
+
+	/** Set by the UI: asks the user whether a node may write outside its folder. */
+	approver: ((node: NodeRow, folder: string) => Promise<boolean>) | undefined;
+
+	/** A yes is remembered as a read-write grant on the project folder (nearest folder with .git, else the file's folder). */
+	async approveWrite(node: NodeRow, path: string): Promise<string | undefined> {
+		if (!this.approver) return undefined;
+		let folder = existsSync(path) && statSync(path).isDirectory() ? path : dirname(path);
+		for (let d = folder; d !== dirname(d) && !tooBroad(d); d = dirname(d)) {
+			if (existsSync(join(d, ".git"))) {
+				folder = d;
+				break;
+			}
+		}
+		if (tooBroad(folder)) return undefined;
+		const ok = await this.approver(node, folder);
+		if (ok) this.graph.grantPath(node.id, folder, "rw");
+		logEvent("routing", { action: "write_approval", node: node.slug, folder, ok });
+		return ok ? folder : undefined;
 	}
 
 	/** Creates the nodes of an import plan. Imported session files are only read, never changed. */

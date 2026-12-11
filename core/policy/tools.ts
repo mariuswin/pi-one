@@ -21,7 +21,7 @@ import {
 	createWriteToolDefinition,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { checkPath, isDenied, type NodeAccess } from "./access.ts";
+import { AccessError, checkPath, checkPathAsync, isDenied, type NodeAccess, within } from "./access.ts";
 import { sandboxedBash } from "./sandbox.ts";
 
 type AnyTool = ToolDefinition<any, any, any>;
@@ -54,7 +54,16 @@ async function imageMime(path: string): Promise<string | null> {
 export function nodeBuiltinTools(a: NodeAccess, slug: string): AnyTool[] {
 	const cwd = a.root;
 	const r = (p: string) => checkPath(a, p, cwd, false, slug);
-	const w = (p: string) => checkPath(a, p, cwd, true, slug);
+	const w = (p: string) => checkPathAsync(a, p, cwd, true, slug);
+	/** rg and fd search hidden files too: a search folder must not contain private or hidden folders. */
+	const searchRoot = (p: string) => {
+		const dir = r(p);
+		const inside = a.hidden.filter((h) => h !== dir && within(h, dir));
+		if (inside.length) {
+			throw new AccessError("search-too-broad", `${dir} contains private or hidden folders (${inside.length}). Search a narrower folder, e.g. a project folder.`);
+		}
+		return dir;
+	};
 
 	const read = createReadToolDefinition(cwd, {
 		operations: {
@@ -66,16 +75,16 @@ export function nodeBuiltinTools(a: NodeAccess, slug: string): AnyTool[] {
 	});
 	const edit = createEditToolDefinition(cwd, {
 		operations: {
-			readFile: async (p) => readFile(w(p)),
-			writeFile: async (p, c) => writeFile(w(p), c, "utf-8"),
-			access: async (p) => access(w(p), constants.R_OK | constants.W_OK),
+			readFile: async (p) => readFile(await w(p)),
+			writeFile: async (p, c) => writeFile(await w(p), c, "utf-8"),
+			access: async (p) => access(await w(p), constants.R_OK | constants.W_OK),
 		},
 	});
 	const write = createWriteToolDefinition(cwd, {
 		operations: {
-			writeFile: async (p, c) => writeFile(w(p), c, "utf-8"),
+			writeFile: async (p, c) => writeFile(await w(p), c, "utf-8"),
 			mkdir: async (d) => {
-				await mkdir(w(d), { recursive: true });
+				await mkdir(await w(d), { recursive: true });
 			},
 		},
 	});
@@ -87,12 +96,13 @@ export function nodeBuiltinTools(a: NodeAccess, slug: string): AnyTool[] {
 			readdir: (p) => readdirSync(r(p)),
 		},
 	});
-	const grepBase = createGrepToolDefinition(cwd, { operations: { isDirectory: (p) => statSync(r(p)).isDirectory() } }) as AnyTool;
+	const grepBase = createGrepToolDefinition(cwd, { operations: { isDirectory: (p) => statSync(r(p)).isDirectory() && !!searchRoot(p) } }) as AnyTool;
 	const grep: AnyTool = {
 		...grepBase,
 		async execute(id, params, signal, onUpdate, ctx) {
 			// Checked here as well so the model gets the rule, not grep's "Path not found".
-			r(resolveLikePi((params as { path?: string }).path || ".", ctx?.cwd || cwd));
+			const target = resolveLikePi((params as { path?: string }).path || ".", ctx?.cwd || cwd);
+			if (statSync(r(target), { throwIfNoEntry: false })?.isDirectory()) searchRoot(target);
 			const result = await grepBase.execute(id, params, signal, onUpdate, ctx);
 			// rg may read protected files (.env …) inside allowed folders: drop those lines.
 			return {
@@ -108,7 +118,7 @@ export function nodeBuiltinTools(a: NodeAccess, slug: string): AnyTool[] {
 		...findBase,
 		async execute(id, params, signal, onUpdate, ctx) {
 			const p = params as { path?: string };
-			r(resolveLikePi(p.path || ".", ctx?.cwd || cwd));
+			searchRoot(resolveLikePi(p.path || ".", ctx?.cwd || cwd));
 			return findBase.execute(id, params, signal, onUpdate, ctx);
 		},
 	};

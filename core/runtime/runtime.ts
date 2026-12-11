@@ -15,7 +15,7 @@ import type { GraphStore } from "../graph/store.ts";
 import type { NodeRow } from "../graph/types.ts";
 import { type KindTemplate, loadKinds, matchesPattern } from "./kinds.ts";
 import { logEvent } from "../log.ts";
-import { nodeAccess, within } from "../policy/access.ts";
+import { canRead, nodeAccess, within } from "../policy/access.ts";
 import { nodeBuiltinTools } from "../policy/tools.ts";
 import { type ResolvableClass, resolveModelClass } from "./models.ts";
 
@@ -47,6 +47,8 @@ export interface NodeRuntimeOptions {
 	graph: GraphStore;
 	/** Lazily creates the shared ModelRuntime for all node sessions. */
 	modelRuntime: () => Promise<ModelRuntime>;
+	/** Asks the user to allow a node write outside its folder (hub UI). Without it, such writes fail. */
+	askWrite?: (node: NodeRow, path: string) => Promise<string | undefined>;
 	/** Model used when a model class is not configured (the model selected in pi). */
 	fallbackModel: () => Model<any> | undefined;
 	/** Hub tools that every node gets (remember, task_*, notes_search, ...). */
@@ -140,15 +142,15 @@ export class NodeRuntime {
 		const extra = this.opts.nodeContext?.(node);
 		if (extra) append.push(extra);
 		const access = nodeAccess(graph, node);
+		access.askWrite = this.opts.askWrite ? (path) => this.opts.askWrite!(node, path) : undefined;
 		mkdirSync(access.root, { recursive: true });
-		const allowedRoots = [...access.rw, ...access.ro, agentDir];
 		const resourceLoader = new DefaultResourceLoader({
 			cwd,
 			agentDir,
 			settingsManager,
 			appendSystemPrompt: append,
 			// Context files (AGENTS.md …) only from folders the node may read, plus the global agent dir.
-			agentsFilesOverride: (base) => ({ agentsFiles: base.agentsFiles.filter((f) => allowedRoots.some((r) => within(f.path, r))) }),
+			agentsFilesOverride: (base) => ({ agentsFiles: base.agentsFiles.filter((f) => within(f.path, agentDir) || canRead(access, f.path)) }),
 			extensionsOverride: (base) => ({
 				...base,
 				extensions: base.extensions.filter((e) => !this.opts.isHubExtension(e.path)),

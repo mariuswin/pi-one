@@ -5,7 +5,8 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { GraphStore } from "../core/graph/store.ts";
 import { Hub } from "../core/hub.ts";
-import { AccessError, checkPath, DEFAULT_POLICY, nodeAccess, tooBroad } from "../core/policy/access.ts";
+import { AccessError, checkPath, checkPathAsync, DEFAULT_POLICY, nodeAccess, tooBroad } from "../core/policy/access.ts";
+import { nodeBuiltinTools } from "../core/policy/tools.ts";
 import { deniedFiles, findBwrap, sandboxedBash, sandboxEnv } from "../core/policy/sandbox.ts";
 import { NodeRuntime } from "../core/runtime/runtime.ts";
 import { ToolRuleError } from "../core/tools.ts";
@@ -49,7 +50,7 @@ describe("path allowlist", () => {
 
 		graph.grantPath(node.id, secret, "ro");
 		expect(rule(() => checkPath(a(), join(secret, "diary.md"), repo, false, node.slug))).toBe("allowed");
-		expect(rule(() => checkPath(a(), join(secret, "diary.md"), repo, true, node.slug))).toBe("path-not-granted");
+		expect(rule(() => checkPath(a(), join(secret, "diary.md"), repo, true, node.slug))).toBe("write-outside-folder");
 		// Grants are inherited by child nodes.
 		const child = graph.createNode({ kind: "general", title: "Child", parentId: node.id, cwd: repo });
 		expect(rule(() => checkPath(nodeAccess(graph, child, DEFAULT_POLICY), join(secret, "diary.md"), repo, false, child.slug))).toBe("allowed");
@@ -179,9 +180,60 @@ describe("node file tools", () => {
 		await runtime.prompt(node.id, "go");
 		const s = await runtime.openNode(node.id);
 		const results = s.messages.filter((m) => m.role === "toolResult") as unknown as { isError: boolean; content: { text?: string }[] }[];
-		const summary = results.map((r) => (r.isError ? (/path-denied|path-not-granted/.exec(r.content[0]?.text ?? "")?.[0] ?? `error: ${r.content[0]?.text}`) : "ok"));
-		expect(summary).toEqual(["ok", "path-not-granted", "path-not-granted", "path-denied", "path-not-granted", "path-not-granted", "path-not-granted", "path-not-granted", "path-denied", "ok"]);
+		const summary = results.map((r) => (r.isError ? (/path-denied|path-not-granted|write-outside-folder/.exec(r.content[0]?.text ?? "")?.[0] ?? `error: ${r.content[0]?.text}`) : "ok"));
+		expect(summary).toEqual(["ok", "path-not-granted", "path-not-granted", "path-denied", "path-not-granted", "path-not-granted", "path-not-granted", "write-outside-folder", "path-denied", "ok"]);
 		expect(results.at(-1)!.content[0]!.text).not.toContain("sk-test");
 		await runtime.disposeAll();
+	});
+});
+
+describe("home folder rules", () => {
+	it("reads the home folder except private and hidden folders; writes ask first", async () => {
+		const l = tempLayout();
+		const home = join(l.root, "home");
+		const oldHome = process.env.HOME;
+		process.env.HOME = home;
+		try {
+			for (const d of ["Phone", ".ssh", "code/a", "code/b", "Vault"]) mkdirSync(join(home, d), { recursive: true });
+			writeFileSync(join(home, "Phone", "contract.md"), "x");
+			writeFileSync(join(home, ".ssh", "config"), "x");
+			writeFileSync(join(home, "code", "b", "lib.ts"), "x");
+			writeFileSync(join(home, "Vault", "note.md"), "x");
+			const graph = new GraphStore(":memory:");
+			const policy = { ...DEFAULT_POLICY, private: ["~/Phone"] };
+			const a = graph.createNode({ kind: "coding", title: "A", cwd: join(home, "code", "a") });
+			const vault = graph.createNode({ kind: "notes", title: "Vault", cwd: join(home, "Vault"), private: true });
+			graph.addVault(vault.id, join(home, "Vault"), "plain");
+			const acc = nodeAccess(graph, a, policy);
+			const check = (p: string, w = false) => rule(() => checkPath(acc, p, acc.root, w, a.slug));
+			expect(check(join(home, "code", "b", "lib.ts"))).toBe("allowed");
+			expect(check(join(home, "Phone", "contract.md"))).toBe("path-private");
+			expect(check(join(home, ".ssh", "config"))).toBe("path-private");
+			expect(check(join(home, "Vault", "note.md"))).toBe("path-private");
+			expect(check(join(home, "code", "b", "lib.ts"), true)).toBe("write-outside-folder");
+
+			// The private vault node may read private folders, never hidden ones.
+			const vAcc = nodeAccess(graph, vault, policy);
+			expect(rule(() => checkPath(vAcc, join(home, "Phone", "contract.md"), vAcc.root, false, "vault"))).toBe("allowed");
+			expect(rule(() => checkPath(vAcc, join(home, ".ssh", "config"), vAcc.root, false, "vault"))).toBe("path-private");
+
+			// A write outside the folder asks; a yes is used for the rest of the session.
+			const asked: string[] = [];
+			acc.askWrite = async (p) => {
+				asked.push(p);
+				return join(home, "code", "b");
+			};
+			await expect(checkPathAsync(acc, join(home, "code", "b", "lib.ts"), acc.root, true, a.slug)).resolves.toBe(join(home, "code", "b", "lib.ts"));
+			await checkPathAsync(acc, join(home, "code", "b", "other.ts"), acc.root, true, a.slug);
+			expect(asked).toHaveLength(1);
+
+			// grep and find refuse folders that contain private or hidden folders.
+			const tools = nodeBuiltinTools(acc, a.slug);
+			const grep = tools.find((t) => t.name === "grep")!;
+			await expect(grep.execute("1", { pattern: "x", path: home }, undefined, undefined, {} as never)).rejects.toThrow(/search-too-broad/);
+			await expect(grep.execute("2", { pattern: "x", path: join(home, "code") }, undefined, undefined, {} as never)).resolves.toBeTruthy();
+		} finally {
+			process.env.HOME = oldHome;
+		}
 	});
 });

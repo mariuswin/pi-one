@@ -18,15 +18,21 @@ export const hubPaths = {
 };
 
 /** Small JSON state shared by hub and node-mode instances (e.g. the hub session file for /hub). */
-export function readHubState(): { hubSessionFile?: string } {
+export interface HubStateFile {
+	hubSessionFile?: string;
+	/** Set when the first-start setup ran. */
+	onboarded?: string;
+}
+
+export function readHubState(): HubStateFile {
 	try {
-		return JSON.parse(readFileSync(join(hubDir(), "state.json"), "utf8")) as { hubSessionFile?: string };
+		return JSON.parse(readFileSync(join(hubDir(), "state.json"), "utf8")) as HubStateFile;
 	} catch {
 		return {};
 	}
 }
 
-export function writeHubState(patch: { hubSessionFile?: string }): void {
+export function writeHubState(patch: HubStateFile): void {
 	mkdirSync(hubDir(), { recursive: true });
 	writeFileSync(join(hubDir(), "state.json"), JSON.stringify({ ...readHubState(), ...patch }, null, 2));
 }

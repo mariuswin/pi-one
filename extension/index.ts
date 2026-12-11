@@ -20,7 +20,7 @@ import { flagString, parseArgs } from "./args.ts";
 import { type NodeReplyDetails, registerRenderers, showView } from "./render.ts";
 import { FOCUS_ENTRY, HubState } from "./state.ts";
 import { registerVaultCommands } from "./notes.ts";
-import { registerPrivacyCommands } from "./privacy.ts";
+import { registerPrivacyCommands, runOnboarding } from "./privacy.ts";
 import { attachRuleEvents, registerRuleCommands } from "./rules.ts";
 import { attachTaskEvents, registerTaskCommands } from "./tasks.ts";
 
@@ -73,8 +73,11 @@ export default function piOne(pi: ExtensionAPI): void {
 		attachRuleEvents(pi, st);
 		// Tell the user once if bd is missing; everything else keeps working.
 		void hub.tasks().catch((e: Error) => ctx.ui.notify(e.message, "warning"));
-		if (!hub.graph.listNodes().length) {
-			ctx.ui.notify("New hub: /onboard brings in your existing pi and Claude Code sessions as nodes (it asks before changing anything).", "info");
+		hub.approver = (node, folder) =>
+			(st.ctx ?? ctx).ui.confirm(`Allow node "${node.slug}" to write in ${folder}?`, "It wants to change files outside its own folder. A yes is remembered for this folder.");
+		// First start: set up private folders and import existing sessions (every step asks first).
+		if (!readHubState().onboarded && !hub.graph.listNodes().length) {
+			setTimeout(() => void runOnboarding(pi, st, st.ctx ?? ctx).then(() => updateStatus(st)), 300);
 		}
 		st.timers.push(setInterval(() => hub.runtime?.disposeIdle(IDLE_DISPOSE_MS), 5 * 60_000));
 		await updateStatus(st);
