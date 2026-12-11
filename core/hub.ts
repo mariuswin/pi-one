@@ -11,6 +11,7 @@ import { loadKinds, type KindTemplate } from "./runtime/kinds.ts";
 import { resolveModelClass } from "./runtime/models.ts";
 import { NodeRuntime } from "./runtime/runtime.ts";
 import { summarizeNode } from "./runtime/summaries.ts";
+import { RuleEngine, type RulesRunResult } from "./rules/engine.ts";
 import { BD_VERSION, BdClient, BdMissingError } from "./tasks/bd.ts";
 import { TaskService } from "./tasks/service.ts";
 import { taskTools } from "./tasks/tools.ts";
@@ -31,6 +32,7 @@ export interface HubEvents {
 	task_done: [{ task: Task; origin: TaskOrigin }];
 	item_changed: [{ node: NodeRow; item: ItemRow }];
 	notice: [{ level: "info" | "warning" | "error"; text: string }];
+	rules_ran: [{ result: RulesRunResult; trigger: string }];
 }
 
 export interface HubOptions {
@@ -43,6 +45,8 @@ export interface HubOptions {
 	/** Whether this process hosts node sessions (hub mode) or only serves tools (node mode). */
 	withRuntime: boolean;
 	graphPath?: string;
+	/** Rule pack search path (default: ~/.pi/hub/rules, then the bundled packs). */
+	rulePackDirs?: string[];
 	/** Overrides for the Beads client (tests). */
 	bd?: { beadsDir?: string; bin?: string; env?: Record<string, string> };
 	agentDir?: string;
@@ -56,6 +60,7 @@ export class Hub {
 	readonly events = new EventEmitter<HubEvents>();
 	readonly kinds: Map<string, KindTemplate>;
 	readonly runtime: NodeRuntime | undefined;
+	readonly rules: RuleEngine;
 	private modelRuntimePromise: Promise<ModelRuntime> | undefined;
 	/** Extra shared-tool providers (tasks, notes) registered by later modules. */
 	private readonly toolProviders: ((owner: NodeRow | undefined) => ToolDefinition[])[] = [];
@@ -68,6 +73,19 @@ export class Hub {
 		this.graph = new GraphStore(opts.graphPath ?? hubPaths.graph());
 		this.kinds = opts.kinds ?? loadKinds();
 		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
+		this.rules = new RuleEngine(this.graph, () => this.tasks(), opts.rulePackDirs);
+		// Rule triggers: completed tasks and property changes re-derive tasks of nodes with rule packs.
+		this.events.on("task_done", ({ task, origin }) => {
+			if (origin === "rules" || !task.owner) return;
+			const n = this.graph.getBySlug(task.owner);
+			if (n && this.rules.hasRules(n)) void this.runRules(n.slug, `task_done ${task.id}`);
+		});
+		this.onItem((node, item) => {
+			if (item.kind !== "property") return;
+			for (const n of [node, ...this.graph.descendants(node.id)]) {
+				if (n.status !== "archived" && this.rules.hasRules(n)) void this.runRules(n.slug, `property ${item.key}`);
+			}
+		});
 		this.readyTasks = async () => {
 			try {
 				const ready = await (await this.tasks()).ready();
@@ -178,6 +196,20 @@ export class Hub {
 		const mr = await this.modelRuntime();
 		const s = await summarizeNode(mr, model, node, session.messages, signal);
 		return this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1 });
+	}
+
+	private rulesQueue: Promise<unknown> = Promise.resolve();
+
+	/** Runs the rule engine for a node (serialized) and reports the result as an event. */
+	runRules(slug: string, trigger: string): Promise<RulesRunResult> {
+		const run = async () => {
+			const result = await this.rules.run(slug);
+			this.events.emit("rules_ran", { result, trigger });
+			return result;
+		};
+		const p = this.rulesQueue.then(run, run);
+		this.rulesQueue = p.catch(() => undefined);
+		return p;
 	}
 
 	dispose(): Promise<void> | void {

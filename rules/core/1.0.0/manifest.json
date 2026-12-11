@@ -1,0 +1,9 @@
+{
+  "name": "core",
+  "version": "1.0.0",
+  "domain": "general",
+  "description": "Built-in consistency checks and weekly planning.",
+  "validity": { "from": "2026-12-01" },
+  "authors": ["pi-one contributors"],
+  "programs": { "plan-week": "programs/plan-week.lp" }
+}

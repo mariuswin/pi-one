@@ -1,0 +1,10 @@
+{
+  "name": "iso13849-plr",
+  "version": "0.1.0",
+  "domain": "machine-safety",
+  "standard": "ISO 13849-1",
+  "edition": "2023",
+  "description": "Example pack: required performance level (PLr) from the risk graph (S, F, P) and the resulting verification tasks. Demonstrates conditional tasks for unknown properties. References only; contains no text from the standard. Review by a qualified expert is required before real use.",
+  "validity": { "from": "2023-04-01" },
+  "authors": ["pi-one contributors"]
+}

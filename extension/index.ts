@@ -18,6 +18,7 @@ import { NODE_MARKER } from "../core/runtime/runtime.ts";
 import { flagString, parseArgs } from "./args.ts";
 import { type NodeReplyDetails, registerRenderers, showView } from "./render.ts";
 import { FOCUS_ENTRY, HubState } from "./state.ts";
+import { attachRuleEvents, registerRuleCommands } from "./rules.ts";
 import { attachTaskEvents, registerTaskCommands } from "./tasks.ts";
 
 const STATUS_WIDGET = "pi-one";
@@ -31,6 +32,7 @@ export default function piOne(pi: ExtensionAPI): void {
 	registerRenderers(pi);
 	registerNodeCommands(pi, st);
 	registerTaskCommands(pi, st, slugCompletions(st));
+	registerRuleCommands(pi, st);
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (pi.getFlag("no-hub")) return;
@@ -63,6 +65,7 @@ export default function piOne(pi: ExtensionAPI): void {
 		st.focusId = n && n.status !== "archived" ? n.id : undefined;
 		hub.events.on("notice", ({ level, text }) => st.ctx?.ui.notify(text, level));
 		attachTaskEvents(pi, st, () => updateStatus(st));
+		attachRuleEvents(pi, st);
 		// Tell the user once if bd is missing; everything else keeps working.
 		void hub.tasks().catch((e: Error) => ctx.ui.notify(e.message, "warning"));
 		st.timers.push(setInterval(() => hub.runtime?.disposeIdle(IDLE_DISPOSE_MS), 5 * 60_000));

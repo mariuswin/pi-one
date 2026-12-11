@@ -7,14 +7,15 @@ import { ok, ownerOf } from "../tools.ts";
 import type { TaskService } from "./service.ts";
 import type { Task } from "./types.ts";
 
-export function formatTask(t: Task): string {
+export function formatTask(t: Task, closedIds?: Set<string>): string {
+	const open = closedIds ? t.blockedBy.filter((b) => !closedIds.has(b)) : t.blockedBy;
 	const box = t.superseded ? "[~]" : t.status === "closed" ? "[x]" : t.status === "in_progress" ? "[/]" : "[ ]";
 	const bits = [
 		t.owner ? `@${t.owner}` : "",
 		t.due ? `due ${t.due}` : "",
 		t.estimateMinutes ? `~${t.estimateMinutes}m` : "",
 		t.parent ? `parent ${t.parent}` : "",
-		t.blockedBy.length ? `blocked by ${t.blockedBy.join(",")}` : "",
+		open.length && t.status !== "closed" ? `blocked by ${open.join(",")}` : "",
 		t.superseded ? "superseded" : "",
 	].filter(Boolean);
 	return `${box} ${t.id} ${t.title}${bits.length ? ` (${bits.join(", ")})` : ""}`;
@@ -30,8 +31,9 @@ export function taskTree(tasks: Task[]): string[] {
 		else roots.push(t);
 	}
 	const out: string[] = [];
+	const closed = new Set(tasks.filter((t) => t.status === "closed").map((t) => t.id));
 	const walk = (t: Task, depth: number) => {
-		out.push(`${"  ".repeat(depth)}${formatTask(t)}`);
+		out.push(`${"  ".repeat(depth)}${formatTask(t, closed)}`);
 		for (const c of kids.get(t.id) ?? []) walk(c, depth + 1);
 	};
 	for (const r of roots) walk(r, 0);
@@ -96,7 +98,7 @@ export function taskTools(hub: Hub, svc: () => Promise<TaskService>, owner: Node
 				const p = params as { node?: string; all_nodes?: boolean };
 				const slug = p.all_nodes ? undefined : (p.node ?? owner?.slug);
 				const tasks = await (await svc()).ready(slug);
-				return ok(tasks.length ? tasks.map(formatTask).join("\n") : "No ready tasks.", { tasks });
+				return ok(tasks.length ? tasks.map((t) => formatTask(t)).join("\n") : "No ready tasks.", { tasks });
 			},
 		},
 		{
