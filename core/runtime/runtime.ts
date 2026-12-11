@@ -72,6 +72,13 @@ interface OpenNode {
 	lastFallback?: string;
 }
 
+/** The parts of an assistant message the turn result needs. */
+interface TurnReply {
+	stopReason?: string;
+	errorMessage?: string;
+	content?: { type: string; text?: string }[];
+}
+
 /**
  * Owns the AgentSessions of graph nodes. At most one node turn runs at a time.
  * No TUI or extension-API coupling: events go out through callbacks.
@@ -215,6 +222,7 @@ export class NodeRuntime {
 		let error: string | undefined;
 		let aborted = false;
 		let finished: NodeTurnResult | undefined;
+		const turnReplies: TurnReply[] = [];
 		try {
 			const session = await this.openNode(nodeId);
 			this.active.session = session;
@@ -231,11 +239,12 @@ export class NodeRuntime {
 					onEvent?.({ type: "tool_start", node, toolCallId: ev.toolCallId, name: ev.toolName, args: ev.args });
 				} else if (ev.type === "tool_execution_end") {
 					onEvent?.({ type: "tool_end", node, toolCallId: ev.toolCallId, name: ev.toolName, isError: ev.isError });
+				} else if (ev.type === "message_end" && ev.message.role === "assistant") {
+					turnReplies.push(ev.message as TurnReply);
 				} else if (ev.type === "agent_settled") {
 					aborted = ev.aborted;
 				}
 			});
-			const before = session.messages.length;
 			const previousTools = session.getActiveToolNames();
 			if (opts.tools) session.setActiveToolsByName(session.getAllTools().map((t) => t.name).filter((n) => matchesPattern(n, opts.tools!)));
 			try {
@@ -245,19 +254,15 @@ export class NodeRuntime {
 			} finally {
 				if (opts.tools) session.setActiveToolsByName(previousTools);
 			}
-			const last = session.messages.slice(before).filter((m) => m.role === "assistant").at(-1) as
-				| { stopReason?: string; errorMessage?: string }
-				| undefined;
+			// The assistant messages of this turn come from the events, not from session.messages: pi may
+			// compact the session (or drop a failed attempt before a retry) during the turn, which
+			// rewrites that list, so slicing it by the length before the prompt can lose the reply.
+			const last = turnReplies.at(-1);
 			if (last?.stopReason === "aborted") aborted = true;
 			if (last?.stopReason === "error" && !error) error = last.errorMessage ?? "model error";
 			// Only text produced in this turn: an aborted turn must not repeat the previous answer.
-			text_ = session.messages
-				.slice(before)
-				.filter((m) => m.role === "assistant")
-				.map((m) => ((m as { content: { type: string; text?: string }[] }).content ?? [])
-					.filter((c) => c.type === "text")
-					.map((c) => c.text ?? "")
-					.join(""))
+			text_ = turnReplies
+				.map((m) => (m.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join(""))
 				.filter((t) => t.trim())
 				.at(-1) ?? "";
 			const usage = session.getContextUsage();
