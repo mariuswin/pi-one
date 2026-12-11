@@ -14,10 +14,11 @@ import type { NodeRow } from "../core/graph/types.ts";
 import { buildHubMap, NODE_REPLY_TYPE, renderTree, trimHubContext } from "../core/hub-context.ts";
 import { logEvent } from "../core/log.ts";
 import { readHubState, writeHubState } from "../core/paths.ts";
-import { NODE_MARKER } from "../core/runtime/runtime.ts";
+import { NODE_MARKER, type NodeTurnResult } from "../core/runtime/runtime.ts";
 import { flagString, parseArgs } from "./args.ts";
 import { type NodeReplyDetails, registerRenderers, showView } from "./render.ts";
 import { FOCUS_ENTRY, HubState } from "./state.ts";
+import { registerVaultCommands } from "./notes.ts";
 import { attachRuleEvents, registerRuleCommands } from "./rules.ts";
 import { attachTaskEvents, registerTaskCommands } from "./tasks.ts";
 
@@ -33,6 +34,7 @@ export default function piOne(pi: ExtensionAPI): void {
 	registerNodeCommands(pi, st);
 	registerTaskCommands(pi, st, slugCompletions(st));
 	registerRuleCommands(pi, st);
+	registerVaultCommands(pi, st, (node, text, ctx, opts) => runNodeTurn(pi, st, node, text, ctx, opts), () => updateStatus(st));
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (pi.getFlag("no-hub")) return;
@@ -131,7 +133,14 @@ export default function piOne(pi: ExtensionAPI): void {
 
 // ------------------------------------------------------------------ routing
 
-async function runNodeTurn(pi: ExtensionAPI, st: HubState, node: NodeRow, text: string, ctx: ExtensionContext): Promise<void> {
+export async function runNodeTurn(
+	pi: ExtensionAPI,
+	st: HubState,
+	node: NodeRow,
+	text: string,
+	ctx: ExtensionContext,
+	opts: { tools?: string[] } = {},
+): Promise<NodeTurnResult | undefined> {
 	const hub = st.hub!;
 	const rt = hub.runtime!;
 	let streamed = "";
@@ -169,7 +178,7 @@ async function runNodeTurn(pi: ExtensionAPI, st: HubState, node: NodeRow, text: 
 				current = `${e.name} ${summarizeArgs(e.args)}`;
 			} else if (e.type === "tool_end") current = "";
 			requestRender?.();
-		});
+		}, opts);
 		const details: NodeReplyDetails = {
 			slug: node.slug,
 			title: node.title,
@@ -185,8 +194,10 @@ async function runNodeTurn(pi: ExtensionAPI, st: HubState, node: NodeRow, text: 
 		pi.sendMessage({ customType: NODE_REPLY_TYPE, content: result.text || (result.aborted ? "(aborted)" : "(no text reply)"), display: true, details });
 		st.dirty.add(node.id);
 		logEvent("routing", { action: "reply", from: node.slug, aborted: result.aborted, error: result.error ?? null, toolCalls: result.toolCalls });
+		return result;
 	} catch (e) {
 		ctx.ui.notify(`${node.slug}: ${(e as Error).message}`, "error");
+		return undefined;
 	} finally {
 		unsubEsc();
 		if (ctx.hasUI) ctx.ui.setWidget(STREAM_WIDGET, undefined);

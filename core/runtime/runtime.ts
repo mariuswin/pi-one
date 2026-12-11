@@ -189,7 +189,7 @@ export class NodeRuntime {
 	 * Sends a prompt to a node and streams events. Rejects if another node turn is running.
 	 * Resolves when the node has settled.
 	 */
-	async prompt(nodeId: string, text: string, onEvent?: (e: NodeEvent) => void): Promise<NodeTurnResult> {
+	async prompt(nodeId: string, text: string, onEvent?: (e: NodeEvent) => void, opts: { tools?: string[] } = {}): Promise<NodeTurnResult> {
 		if (this.active) {
 			const busyNode = this.opts.graph.getNode(this.active.nodeId);
 			throw new Error(`Node "${busyNode?.slug ?? this.active.nodeId}" is still working. Wait or abort it first.`);
@@ -222,10 +222,14 @@ export class NodeRuntime {
 				}
 			});
 			const before = session.messages.length;
+			const previousTools = session.getActiveToolNames();
+			if (opts.tools) session.setActiveToolsByName(session.getAllTools().map((t) => t.name).filter((n) => matchesPattern(n, opts.tools!)));
 			try {
 				await session.prompt(text, { source: "extension" });
 			} catch (e) {
 				error = (e as Error).message;
+			} finally {
+				if (opts.tools) session.setActiveToolsByName(previousTools);
 			}
 			const last = session.messages.slice(before).filter((m) => m.role === "assistant").at(-1) as
 				| { stopReason?: string; errorMessage?: string }

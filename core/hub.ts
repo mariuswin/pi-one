@@ -1,16 +1,18 @@
 import { EventEmitter } from "node:events";
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { GraphStore } from "./graph/store.ts";
-import type { ItemRow, ModelClass, NewNode, NodeRow } from "./graph/types.ts";
+import type { ItemRow, ModelClass, NewNode, NodeRow, VaultKind, VaultRow } from "./graph/types.ts";
 import type { Task, TaskOrigin } from "./tasks/types.ts";
 import { hubDir, hubPaths } from "./paths.ts";
 import { loadKinds, type KindTemplate } from "./runtime/kinds.ts";
 import { resolveModelClass } from "./runtime/models.ts";
 import { NodeRuntime } from "./runtime/runtime.ts";
 import { summarizeNode } from "./runtime/summaries.ts";
+import { notesTools } from "./notes/tools.ts";
+import { vaultTitle } from "./notes/vaults.ts";
 import { RuleEngine, type RulesRunResult } from "./rules/engine.ts";
 import { BD_VERSION, BdClient, BdMissingError } from "./tasks/bd.ts";
 import { TaskService } from "./tasks/service.ts";
@@ -73,6 +75,7 @@ export class Hub {
 		this.graph = new GraphStore(opts.graphPath ?? hubPaths.graph());
 		this.kinds = opts.kinds ?? loadKinds();
 		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
+		this.addToolProvider(() => notesTools(this));
 		this.rules = new RuleEngine(this.graph, () => this.tasks(), opts.rulePackDirs);
 		// Rule triggers: completed tasks and property changes re-derive tasks of nodes with rule packs.
 		this.events.on("task_done", ({ task, origin }) => {
@@ -168,6 +171,14 @@ export class Hub {
 			return this.graph.updateNode(node.id, { cwd: ws });
 		}
 		return node;
+	}
+
+	/** Registers a vault as its own notes node (cwd = vault). */
+	registerVault(path: string, kind: VaultKind, parentId?: string): { node: NodeRow; vault: VaultRow } {
+		if (this.graph.listVaults().some((v) => v.path === resolve(path))) throw new Error(`${resolve(path)} is already registered.`);
+		const node = this.createNode({ kind: "notes", title: vaultTitle(path), cwd: path, parentId });
+		const vault = this.graph.addVault(node.id, path, kind);
+		return { node, vault };
 	}
 
 	nodeContext(node: NodeRow): string {

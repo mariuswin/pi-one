@@ -5,6 +5,7 @@
  *   "tool: <name> <json>" -> calls any tool with the JSON arguments, then reports the result
  *   "slow"         -> waits 3 s (abortable), then "slow done"
  *   anything else  -> "echo(<model id>): <text>"
+ *   "Propose a better structure…" -> a fixed vault structure plan
  * Summary requests (system prompt asks for JSON) get a JSON summary.
  */
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
@@ -24,6 +25,14 @@ export default function (pi: ExtensionAPI) {
 			return fauxAssistantMessage(`ran tool ${last.toolName}${last.isError ? " (error)" : ""}: ${out}`);
 		}
 		const text = typeof last?.content === "string" ? last.content : (last?.content ?? []).map((c: any) => c.text ?? "").join("");
+		if (text.startsWith("Propose a better structure")) {
+			const plan = { summary: "Add a projects folder and an index.", operations: [
+				{ op: "mkdir", path: "10 Projects" },
+				{ op: "move", from: "Welcome.md", to: "10 Projects/Welcome.md" },
+				{ op: "write", path: "Index.md", content: "# Index\n- [[Welcome]]\n" },
+			] };
+			return fauxAssistantMessage("My proposal:\n```json\n" + JSON.stringify(plan) + "\n```");
+		}
 		if (text.startsWith("run: ")) return fauxAssistantMessage(fauxToolCall("bash", { command: text.slice(5) }));
 		const tool = /^tool: (\S+) (.*)$/s.exec(text);
 		if (tool) return fauxAssistantMessage(fauxToolCall(tool[1]!, JSON.parse(tool[2]!)));
