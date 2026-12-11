@@ -1720,3 +1720,92 @@ button.link:hover:not(:disabled) {
 	max-width: calc(var(--col) + 3rem);
 	margin: 0 auto;
 }
+
+/* ---------------------------------------------------------------- liveness of Claude Code jobs
+ * Only the dot moves (a slow breath); times and activity are what Claude Code reported. */
+@keyframes breathe {
+	0%,
+	100% {
+		opacity: 1;
+		transform: scale(1);
+	}
+	50% {
+		opacity: 0.35;
+		transform: scale(0.8);
+	}
+}
+.job-dot.running {
+	animation: breathe 1.6s ease-in-out infinite;
+}
+.busy-dot {
+	display: inline-block;
+	width: 0.5rem;
+	height: 0.5rem;
+	margin-left: 0.4286rem;
+	border-radius: 50%;
+	background: var(--role-claude);
+	vertical-align: middle;
+	animation: breathe 1.6s ease-in-out infinite;
+}
+.busy-dot.queued {
+	background: transparent;
+	border: 1.5px solid var(--role-claude);
+	animation: none;
+	opacity: 0.7;
+}
+.legend i.working {
+	background: transparent;
+	border: 2px solid var(--role-claude);
+}
+.live-strip {
+	display: flex;
+	flex-direction: column;
+	gap: 0.1429rem;
+	padding: 0.5714rem 0.8571rem;
+	border-radius: 0.7143rem;
+	background: color-mix(in srgb, var(--role-claude) 7%, var(--bg2));
+	font-size: 0.9286rem;
+	line-height: 1.5;
+}
+.live-strip.queued {
+	background: var(--bg2);
+}
+.live-main {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	flex-wrap: wrap;
+}
+.live-state {
+	color: var(--role-claude);
+	font-weight: 600;
+}
+.live-strip.queued .live-state {
+	color: var(--muted);
+}
+.live-elapsed {
+	font-variant-numeric: tabular-nums;
+}
+.live-now {
+	font-family: var(--mono);
+	font-size: 0.8571rem;
+	color: var(--fg);
+	overflow-wrap: anywhere;
+}
+.live-beat,
+.job-quiet {
+	font-size: 0.7857rem;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.live-strip.silent .live-beat,
+.job-quiet.silent {
+	color: var(--warn);
+}
+.job-state {
+	font-variant-numeric: tabular-nums;
+}
+.turn-claude .live-strip + .job-progress {
+	margin-top: 0.4286rem;
+}

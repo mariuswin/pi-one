@@ -11,4 +11,5 @@ export type GuiEvent =
 	| { type: "done"; target: "node"; slug: string; error?: string; text?: string }
 	| { type: "view"; title: string; lines: string[]; level?: string }
 	/** All Claude Code jobs (active and recently finished), sent whenever one changes. */
-	| { type: "jobs"; jobs: JobInfo[] };
+	/** `at`: when it was sent (epoch ms), so a page can check its clock against the hub's. */
+	| { type: "jobs"; jobs: JobInfo[]; at: number };

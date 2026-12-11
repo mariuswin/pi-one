@@ -25,7 +25,18 @@ export interface ClaudeRunOptions {
 	bin?: string;
 }
 
-export type ClaudeEvent = { type: "init"; sessionId: string; model?: string } | { type: "text"; text: string } | { type: "tool"; name: string; detail?: string };
+/**
+ * Events of a run. `tool` is a complete tool call (with its argument summary); `tool_start` comes
+ * earlier, as soon as Claude Code begins a tool call (partial messages); `tool_done` when its result
+ * is back; `activity` for any other sign of life (a streamed text chunk, a status line).
+ */
+export type ClaudeEvent =
+	| { type: "init"; sessionId: string; model?: string }
+	| { type: "text"; text: string }
+	| { type: "tool"; name: string; detail?: string }
+	| { type: "tool_start"; name: string }
+	| { type: "tool_done" }
+	| { type: "activity"; writing: boolean };
 
 export interface ClaudeRunResult {
 	text: string;
@@ -38,6 +49,21 @@ export interface ClaudeRunResult {
 }
 
 let claudePath: string | null | undefined;
+const partialSupport = new Map<string, boolean>();
+
+/**
+ * Whether this `claude` streams partial messages (`--include-partial-messages`): events while the
+ * model writes or starts a tool call, not only whole messages. Asked once per binary via --help.
+ */
+export function supportsPartialMessages(bin: string): boolean {
+	let ok = partialSupport.get(bin);
+	if (ok === undefined) {
+		const r = spawnSync(bin, ["--help"], { encoding: "utf8", timeout: 15_000 });
+		ok = r.status === 0 && /--include-partial-messages/.test(r.stdout ?? "");
+		partialSupport.set(bin, ok);
+	}
+	return ok;
+}
 
 /** Absolute path of the `claude` CLI, or null. */
 export function findClaude(): string | null {
@@ -70,6 +96,8 @@ export function runClaudeCode(o: ClaudeRunOptions): Promise<ClaudeRunResult> {
 		const argv = [bin, "-p", o.prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", o.permissionMode ?? "auto"];
 		if (o.resume) argv.push("--resume", o.resume);
 		if (o.model) argv.push("--model", o.model);
+		// Only the installed CLI is asked; a test double (o.bin, PI_HUB_CLAUDE_BIN) gets plain stream-json.
+		if (!o.bin && !process.env.PI_HUB_CLAUDE_BIN && supportsPartialMessages(bin)) argv.push("--include-partial-messages");
 		const child =
 			o.access.policy.sandbox === "off"
 				? spawn(argv[0]!, argv.slice(1), { cwd: o.cwd, stdio: ["ignore", "pipe", "pipe"], detached: true })
@@ -85,7 +113,17 @@ export function runClaudeCode(o: ClaudeRunOptions): Promise<ClaudeRunResult> {
 		if (o.signal?.aborted) kill();
 		else o.signal?.addEventListener("abort", kill, { once: true });
 		const line = (l: string) => {
-			let d: { type?: string; subtype?: string; session_id?: string; model?: string; message?: { content?: unknown }; result?: string; is_error?: boolean; total_cost_usd?: number };
+			let d: {
+				type?: string;
+				subtype?: string;
+				session_id?: string;
+				model?: string;
+				message?: { content?: unknown };
+				result?: string;
+				is_error?: boolean;
+				total_cost_usd?: number;
+				event?: { type?: string; content_block?: { type?: string; name?: string }; delta?: { type?: string } };
+			};
 			try {
 				d = JSON.parse(l);
 			} catch {
@@ -106,6 +144,12 @@ export function runClaudeCode(o: ClaudeRunOptions): Promise<ClaudeRunResult> {
 						o.onEvent?.({ type: "tool", name: c.name, detail });
 					}
 				}
+			} else if (d.type === "stream_event" && d.event) {
+				const ev = d.event;
+				if (ev.type === "content_block_start" && ev.content_block?.type === "tool_use" && ev.content_block.name) o.onEvent?.({ type: "tool_start", name: ev.content_block.name });
+				else o.onEvent?.({ type: "activity", writing: ev.type === "content_block_delta" && ev.delta?.type === "text_delta" });
+			} else if (d.type === "user" && Array.isArray(d.message?.content) && (d.message.content as { type?: string }[]).some((c) => c.type === "tool_result")) {
+				o.onEvent?.({ type: "tool_done" });
 			} else if (d.type === "result") {
 				r.text = d.result ?? lastText;
 				r.isError = !!d.is_error || d.subtype !== "success";

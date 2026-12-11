@@ -5,7 +5,7 @@
  */
 import type { ReactNode } from "react";
 import type { JobInfo } from "../api";
-import { cancelJob, isActive, jobStatus } from "../jobs";
+import { cancelJob, fmtDuration, isActive, jobStatus, pulseOf, useTick } from "../jobs";
 
 export type Role = "user" | "hub" | "node" | "claude";
 
@@ -74,11 +74,12 @@ export function Notice({ level = "info", title, at, children }: { level?: Notice
  */
 export function JobDock({ jobs, onOpenNode, hideNode }: { jobs: JobInfo[]; onOpenNode?: (slug: string) => void; hideNode?: boolean }) {
 	const active = jobs.filter(isActive);
+	const now = useTick(active.some((j) => j.state === "running"));
 	if (!active.length) return null;
 	return (
 		<div className="job-dock" aria-label="Claude Code jobs">
 			{active.map((j) => {
-				const last = j.progress.split("\n").at(-1) ?? "";
+				const p = pulseOf(j, now);
 				return (
 					<div key={j.id} className={`job job-${j.state}`}>
 						<span className={`job-dot ${j.state}`} aria-hidden />
@@ -90,10 +91,15 @@ export function JobDock({ jobs, onOpenNode, hideNode }: { jobs: JobInfo[]; onOpe
 						) : (
 							<span className="job-node">{j.node}</span>
 						)}
-						<span className="job-state">{jobStatus(j)}</span>
+						<span className="job-state">{p ? fmtDuration(p.elapsed) : jobStatus(j)}</span>
 						<span className="job-text ellipsis" title={j.brief}>
-							{j.state === "running" && last ? last : j.brief}
+							{p ? (j.activity ?? "working") : j.brief}
 						</span>
+						{p && (
+							<span className={`job-quiet${p.silent ? " silent" : ""}`} title="Time since Claude Code last sent anything">
+								{p.silent ? `quiet ${fmtDuration(p.quiet)}` : `${fmtDuration(p.quiet)} ago`}
+							</span>
+						)}
 						<button className="job-cancel" onClick={() => void cancelJob(j.id)} title={`Cancel ${j.id}`} aria-label={`Cancel ${j.id}`}>
 							×
 						</button>
@@ -120,5 +126,54 @@ export function ReplyCard({ who, meta, state, onOpen, children }: { who: string;
 			</summary>
 			<div className="reply-body">{children}</div>
 		</details>
+	);
+}
+
+/**
+ * A running or queued Claude Code job, live: how long it runs, what it does right now, when it was
+ * last heard from (and, after a silence, that it is quiet but its process still runs), tool calls so
+ * far. Only the dot moves; everything else is what Claude Code actually reported.
+ */
+export function LiveStrip({ job, jobs }: { job: JobInfo; jobs: JobInfo[] }) {
+	// A queued job ticks too: it shows how long the job before it runs.
+	const now = useTick(job.state === "running" || job.state === "queued");
+	const p = pulseOf(job, now);
+	if (job.state === "queued") {
+		const before = job.after.length ? jobs.find((x) => x.id === job.after.at(-1)) : undefined;
+		const bp = before ? pulseOf(before, now) : undefined;
+		return (
+			<div className="live-strip queued" role="status">
+				<div className="live-main">
+					<span className="job-dot queued" aria-hidden />
+					<span className="live-state">Queued</span>
+					<span className="muted">
+						{job.after.length
+							? `#${job.position + 1} in this session · waits behind ${job.after.at(-1)}${before ? ` (${jobStatus(before)}${bp ? ` ${fmtDuration(bp.elapsed)}` : ""})` : ""}`
+							: "waiting for a free slot (4 Claude Code jobs run at most)"}
+					</span>
+				</div>
+			</div>
+		);
+	}
+	if (!p) return null;
+	return (
+		<div className={`live-strip${p.silent ? " silent" : ""}`} role="status" aria-live="off">
+			<div className="live-main">
+				<span className="job-dot running" aria-hidden />
+				<span className="live-state">Working</span>
+				<span className="live-elapsed">{fmtDuration(p.elapsed)}</span>
+				{job.tools > 0 && (
+					<span className="muted">
+						· {job.tools} tool call{job.tools === 1 ? "" : "s"}
+					</span>
+				)}
+			</div>
+			<div className="live-now">{job.activity ?? "working"}</div>
+			<div className="live-beat">
+				{p.silent
+					? `no events for ${fmtDuration(p.quiet)} · the process still runs (long commands can be silent)`
+					: `last activity ${fmtDuration(p.quiet)} ago`}
+			</div>
+		</div>
 	);
 }

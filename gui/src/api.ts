@@ -110,6 +110,11 @@ export interface JobInfo {
 	startedAt?: number;
 	endedAt?: number;
 	progress: string;
+	/** What it does right now, in words ("running npm test"); only while running. */
+	activity?: string;
+	/** When Claude Code last sent anything; epoch ms of the hub's clock. */
+	lastEventAt?: number;
+	events: number;
 	tools: number;
 	costUsd?: number;
 	error?: string;
@@ -120,7 +125,7 @@ export type GuiEvent =
 	| { type: "stream"; target: "node"; slug: string; text: string; tool?: string }
 	| { type: "done"; target: "node"; slug: string; error?: string; text?: string }
 	| { type: "view"; title: string; lines: string[]; level?: string }
-	| { type: "jobs"; jobs: JobInfo[] };
+	| { type: "jobs"; jobs: JobInfo[]; at?: number };
 
 export type ServerMessage =
 	| { type: "pi"; record: { type: string; [k: string]: unknown } }

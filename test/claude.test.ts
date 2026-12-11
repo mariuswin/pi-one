@@ -13,7 +13,10 @@ SID=s-$(($(wc -l < "$PWD/.claude-args")))
 mkdir -p "$HOME/.claude/projects/p"
 echo '{"type":"user","cwd":"'$PWD'","sessionId":"'$SID'","message":{"role":"user","content":"task"}}' > "$HOME/.claude/projects/p/$SID.jsonl"
 echo '{"type":"system","subtype":"init","session_id":"'$SID'","model":"fake"}'
+echo '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Bash"}}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}}}'
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}},{"type":"text","text":"Did it."}]}}'
+echo '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"All done in '$SID'","session_id":"'$SID'","total_cost_usd":0.01}'
 `;
 
@@ -48,6 +51,9 @@ describe.skipIf(!findBwrap())("claude_code tool", () => {
 			const first = await finished;
 			expect(resultMessage(first)).toMatch(/session s-1 · done · 1 tool calls · \$0\.010\]\nBrief: do it\n\nAll done in s-1/);
 			expect(progress.join()).toContain("Bash ls");
+			// Partial messages and tool results count as signs of life: init, 2 stream events, the tool call, its result.
+			expect(hub.claude.info(first).events).toBeGreaterThanOrEqual(5);
+			expect(hub.claude.info(first).lastEventAt).toBeGreaterThanOrEqual(first.startedAt!);
 			// The session is listed under the node, and the next job continues it.
 			expect(hub.graph.sessionSources(hub.graph.requireSlug("repo").id).map((s) => s.session_id)).toContain("s-1");
 			finished = done();

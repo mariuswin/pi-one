@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClaudeRunOptions, ClaudeRunResult } from "../core/claude/code.ts";
-import { type ClaudeJob, type InboxState, ResultInbox, resultMessage } from "../core/claude/jobs.ts";
+import { type ClaudeJob, describeTool, type InboxState, ResultInbox, resultMessage } from "../core/claude/jobs.ts";
 import { buildHubMap, CLAUDE_RESULT_TYPE, trimHubContext } from "../core/hub-context.ts";
 import { Hub } from "../core/hub.ts";
 import { fauxRuntime, tempLayout, writeModels } from "./helpers.ts";
@@ -203,6 +203,58 @@ describe("claude_code jobs", () => {
 		await tick();
 		expect(fake.calls).toHaveLength(2);
 		await hub.dispose();
+	});
+});
+
+describe("job liveness", () => {
+	it("reports what a running job does, when it was last heard from, and throttles pure heartbeats", async () => {
+		const { hub, run } = await setup();
+		let emit!: ClaudeRunOptions["onEvent"];
+		let done!: (r: ClaudeRunResult) => void;
+		hub.claude.runner = (o) =>
+			new Promise((resolve) => {
+				emit = o.onEvent;
+				done = resolve;
+			});
+		await run("claude_code", { node: "repo", prompt: "Fix the build" });
+		const info = () => hub.claude.snapshot()[0]!;
+		expect(info()).toMatchObject({ state: "running", activity: "starting Claude Code", events: 0 });
+		expect(info().lastEventAt).toBe(info().startedAt);
+		let changed = 0;
+		hub.claude.events.on("changed", () => changed++);
+
+		emit!({ type: "init", sessionId: "s-9" });
+		expect(info().activity).toBe("thinking");
+		emit!({ type: "tool_start", name: "Bash" });
+		expect(info().activity).toBe("running a command");
+		emit!({ type: "tool", name: "Bash", detail: "npm test" });
+		expect(info()).toMatchObject({ activity: "running npm test", tools: 1, events: 3 });
+		emit!({ type: "tool_done" });
+		emit!({ type: "tool", name: "Edit", detail: "hubd/server.ts" });
+		expect(info().activity).toBe("editing hubd/server.ts");
+		emit!({ type: "tool_done" });
+		const before = changed;
+		const t0 = info().lastEventAt!;
+		await new Promise((r) => setTimeout(r, 5));
+		// Streamed chunks: activity and the timestamp follow each one, the GUI hears of them at most every 2 s.
+		for (let i = 0; i < 20; i++) emit!({ type: "activity", writing: true });
+		expect(info()).toMatchObject({ activity: "writing", events: 26 });
+		expect(info().lastEventAt!).toBeGreaterThan(t0);
+		expect(changed - before).toBe(0);
+
+		done({ text: "ok", isError: false, tools: ["Bash", "Edit"], aborted: false, stderr: "" });
+		await tick();
+		// A finished job shows no current activity.
+		expect(info()).toMatchObject({ state: "done", activity: undefined, tools: 2 });
+		await hub.dispose();
+	});
+
+	it("puts tool calls into words", () => {
+		expect(describeTool("Read", "src/a.ts")).toBe("reading src/a.ts");
+		expect(describeTool("Grep", "TODO")).toBe("searching TODO");
+		expect(describeTool("Write", `${"x".repeat(80)}/end.ts`)).toMatch(/^editing …x+\/end\.ts$/);
+		expect(describeTool("TodoWrite")).toBe("updating its plan");
+		expect(describeTool("Mystery", "arg")).toBe("Mystery arg");
 	});
 });
 

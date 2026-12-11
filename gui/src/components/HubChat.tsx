@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type ContentBlock, type HubMessage, type JobInfo, onServer, textOf } from "../api";
-import { jobStatus, useJobs } from "../jobs";
+import { fmtDuration, jobStatus, pulseOf, useJobs, useTick } from "../jobs";
 import { Composer } from "./Composer";
 import { JobDock, Notice, type NoticeLevel, ReplyCard, ToolChip, ToolRow, type ToolState, Turn } from "./ChatParts";
 import { Markdown } from "./Markdown";
@@ -233,6 +233,9 @@ function jobOf(r: HubMessage | undefined, jobs: JobInfo[]): JobInfo | undefined 
 function HubTurn({ ms, running, jobs }: { ms: HubMessage[]; running: ReadonlySet<string>; jobs: JobInfo[] }) {
 	const results = new Map(ms.filter((m) => m.role === "toolResult" && m.toolCallId).map((m) => [m.toolCallId!, m]));
 	const shown = ms.filter((m) => m.role === "assistant" && (textOf(m.content) || toolCalls(m).length || m.stopReason === "error"));
+	// Chips of running jobs show their running time; tick only when this turn has one.
+	const mine = ms.flatMap((m) => (m.role === "toolResult" ? [jobOf(m, jobs)] : [])).filter((j): j is JobInfo => !!j);
+	const now = useTick(mine.some((j) => j.state === "running"));
 	if (!shown.length) return null;
 	return (
 		<Turn role="hub" label="Hub" at={shown[0]!.timestamp}>
@@ -250,10 +253,11 @@ function HubTurn({ ms, running, jobs }: { ms: HubMessage[]; running: ReadonlySet
 									// A delegation is acknowledged at once; the chip follows the job it started.
 									const job = c.name === "claude_code" && !r?.isError ? jobOf(r, jobs) : undefined;
 									if (job) {
-										label = `${label} · ${job.id} ${jobStatus(job)}`;
+										const p = pulseOf(job, now);
+										label = `${label} · ${job.id} ${p ? `running ${fmtDuration(p.elapsed)}` : jobStatus(job)}`;
 										state = job.state === "running" ? "running" : job.state === "queued" ? "queued" : job.state === "done" ? "ok" : job.state === "aborted" ? "cancelled" : "error";
 									}
-									return <ToolChip key={j} label={label} state={state} ms={job ? undefined : r?.durationMs} title={job?.brief} />;
+									return <ToolChip key={j} label={label} state={state} ms={job ? undefined : r?.durationMs} title={job ? [job.brief, job.activity].filter(Boolean).join("\n") : undefined} />;
 								})}
 							</ToolRow>
 						)}

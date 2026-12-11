@@ -22,7 +22,7 @@ import { readClaudeSession } from "../import/sessions.ts";
 import { logEvent } from "../log.ts";
 import { nodeAccess } from "../policy/access.ts";
 import { ToolRuleError } from "../tools.ts";
-import { type ClaudePermissionMode, type ClaudeRunOptions, type ClaudeRunResult, claudeSessionFile, runClaudeCode } from "./code.ts";
+import { type ClaudeEvent, type ClaudePermissionMode, type ClaudeRunOptions, type ClaudeRunResult, claudeSessionFile, runClaudeCode } from "./code.ts";
 
 export type JobState = "queued" | "running" | "done" | "failed" | "aborted";
 /** Who asked: the hub model (result goes back into the hub conversation) or the user in the GUI. */
@@ -61,6 +61,12 @@ export interface JobInfo {
 	endedAt?: number;
 	/** Last lines of activity (tool calls, text), for live views. */
 	progress: string;
+	/** What it does right now, in words: "running npm test", "editing hubd/server.ts", "writing", "thinking". */
+	activity?: string;
+	/** When Claude Code last sent anything (a tool call, a text chunk, a result); epoch ms. */
+	lastEventAt?: number;
+	/** Events received so far (any kind): grows while the process is alive and talking. */
+	events: number;
 	tools: number;
 	costUsd?: number;
 	error?: string;
@@ -85,6 +91,11 @@ export interface ClaudeJob {
 	startedAt?: number;
 	endedAt?: number;
 	progress: string[];
+	activity?: string;
+	lastEventAt?: number;
+	events: number;
+	/** The tool call in flight (set at its start, cleared when its result is back). */
+	tool?: { name: string; detail?: string };
 	tools: number;
 	text?: string;
 	costUsd?: number;
@@ -159,6 +170,7 @@ export class ClaudeJobs {
 			resumed: false,
 			createdAt: Date.now(),
 			progress: [],
+			events: 0,
 			tools: 0,
 		};
 		const ahead = [...lane.jobs];
@@ -232,6 +244,9 @@ export class ClaudeJobs {
 			startedAt: j.startedAt,
 			endedAt: j.endedAt,
 			progress: j.progress.join("\n"),
+			activity: j.state === "running" ? j.activity : undefined,
+			lastEventAt: j.lastEventAt,
+			events: j.events,
 			tools: j.tools,
 			costUsd: j.costUsd,
 			error: j.error,
@@ -318,6 +333,8 @@ export class ClaudeJobs {
 		const resume = lane.sessionId;
 		job.resumed = !!resume;
 		job.sessionId = resume;
+		job.lastEventAt = job.startedAt;
+		job.activity = "starting Claude Code";
 		this.events.emit("changed");
 		let r: ClaudeRunResult;
 		try {
@@ -329,17 +346,7 @@ export class ClaudeJobs {
 				model: job.model,
 				permissionMode: job.permissionMode,
 				signal: ac.signal,
-				onEvent: (e) => {
-					if (e.type === "init") {
-						job.sessionId = e.sessionId;
-						lane.sessionId = e.sessionId;
-						this.registerSession(job, false);
-					} else if (e.type === "tool") {
-						job.tools++;
-						this.note(job, `⚙ ${e.name} ${e.detail ?? ""}`.trim());
-					} else this.note(job, e.text.split("\n")[0]!.slice(0, 160));
-					this.events.emit("changed");
-				},
+				onEvent: (e) => this.onRunEvent(job, e),
 			});
 		} catch (e) {
 			r = { text: (e as Error).message, isError: true, tools: [], aborted: ac.signal.aborted, stderr: "" };
@@ -371,6 +378,48 @@ export class ClaudeJobs {
 		this.pump();
 	}
 
+	/** Throttle for pure heartbeats (streamed chunks): the GUI hears of them at most every 2 s. */
+	private lastBeat = new Map<string, number>();
+
+	private onRunEvent(job: ClaudeJob, e: ClaudeEvent): void {
+		const now = Date.now();
+		job.lastEventAt = now;
+		job.events++;
+		switch (e.type) {
+			case "init":
+				job.sessionId = e.sessionId;
+				job.lane.sessionId = e.sessionId;
+				job.activity = "thinking";
+				this.registerSession(job, false);
+				break;
+			case "tool_start":
+				job.tool = { name: e.name };
+				job.activity = describeTool(e.name);
+				break;
+			case "tool":
+				job.tools++;
+				job.tool = { name: e.name, detail: e.detail };
+				job.activity = describeTool(e.name, e.detail);
+				this.note(job, `⚙ ${e.name} ${e.detail ?? ""}`.trim());
+				break;
+			case "tool_done":
+				job.tool = undefined;
+				job.activity = "thinking";
+				break;
+			case "text":
+				if (!job.tool) job.activity = "writing";
+				this.note(job, e.text.split("\n")[0]!.slice(0, 160));
+				break;
+			case "activity": {
+				if (!job.tool) job.activity = e.writing ? "writing" : "thinking";
+				if (now - (this.lastBeat.get(job.id) ?? 0) < 2000) return;
+				break;
+			}
+		}
+		this.lastBeat.set(job.id, now);
+		this.events.emit("changed");
+	}
+
 	private note(job: ClaudeJob, line: string): void {
 		job.progress = [...job.progress, line].slice(-12);
 	}
@@ -383,6 +432,8 @@ export class ClaudeJobs {
 
 	private finish(job: ClaudeJob, state: JobState): void {
 		job.state = state;
+		job.tool = undefined;
+		this.lastBeat.delete(job.id);
 		job.endedAt = Date.now();
 		this.finished = [job, ...this.finished].slice(0, KEEP_FINISHED);
 		this.events.emit("finished", job);
@@ -483,5 +534,35 @@ export class ResultInbox {
 		if (this.timer) return;
 		this.timer = setTimeout(() => this.flush(), ms);
 		this.timer.unref?.();
+	}
+}
+
+/** A tool call in words, for "what is it doing now": "running npm test", "editing hubd/server.ts". */
+export function describeTool(name: string, detail?: string): string {
+	const d = detail?.trim();
+	const file = d ? (d.length > 60 ? `…${d.slice(-58)}` : d) : "";
+	switch (name) {
+		case "Bash":
+			return d ? `running ${d.slice(0, 70)}` : "running a command";
+		case "Edit":
+		case "MultiEdit":
+		case "Write":
+		case "NotebookEdit":
+			return file ? `editing ${file}` : "editing a file";
+		case "Read":
+			return file ? `reading ${file}` : "reading a file";
+		case "Grep":
+		case "Glob":
+			return d ? `searching ${d.slice(0, 60)}` : "searching";
+		case "WebFetch":
+		case "WebSearch":
+			return d ? `looking up ${d.slice(0, 60)}` : "looking something up";
+		case "Task":
+		case "Agent":
+			return d ? `delegating: ${d.slice(0, 60)}` : "running a sub-agent";
+		case "TodoWrite":
+			return "updating its plan";
+		default:
+			return d ? `${name} ${d.slice(0, 60)}` : name;
 	}
 }

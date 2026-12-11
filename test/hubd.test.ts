@@ -164,7 +164,7 @@ describe("hubd http", () => {
 
 	it("replays the latest Claude Code job list to pages that connect later", async () => {
 		const { port, fakePi } = await start();
-		const jobsLine = (state: string) => ({ type: "extension_ui_request", id: "w", method: "setWidget", widgetKey: "pi-one-gui", widgetLines: [JSON.stringify({ type: "jobs", jobs: [{ id: "cc-1", state }] })] });
+		const jobsLine = (state: string) => ({ type: "extension_ui_request", id: "w", method: "setWidget", widgetKey: "pi-one-gui", widgetLines: [JSON.stringify({ type: "jobs", jobs: [{ id: "cc-1", state, lastEventAt: 5, activity: "running npm test" }], at: 7 })] });
 		fakePi.emit("record", jobsLine("running"));
 		fakePi.emit("record", jobsLine("done"));
 		const { WebSocket } = await import("ws");
@@ -174,7 +174,7 @@ describe("hubd http", () => {
 			ws.once("error", reject);
 		});
 		ws.close();
-		expect(JSON.parse(first)).toEqual({ type: "gui", event: { type: "jobs", jobs: [{ id: "cc-1", state: "done" }] } });
+		expect(JSON.parse(first)).toEqual({ type: "gui", event: { type: "jobs", jobs: [{ id: "cc-1", state: "done", lastEventAt: 5, activity: "running npm test" }], at: 7 } });
 	});
 
 	it("stores the GUI zoom in the hub folder, clamped", async () => {

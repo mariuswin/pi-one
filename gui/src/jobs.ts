@@ -3,6 +3,11 @@ import { useEffect, useState } from "react";
 import { api, type JobInfo, onServer } from "./api";
 
 let jobs: JobInfo[] = [];
+/**
+ * Page clock minus hub clock, from the list's send time. The smallest value seen is the best guess:
+ * a list replayed on connect is older than it says, so it can only overestimate. Usually ~0 (same machine).
+ */
+let skew: number | undefined;
 const subs = new Set<(j: JobInfo[]) => void>();
 let attached = false;
 
@@ -11,8 +16,10 @@ function attach() {
 	attached = true;
 	onServer((m) => {
 		if (m.type === "pi_exit") jobs = [];
-		else if (m.type === "gui" && m.event.type === "jobs") jobs = m.event.jobs;
-		else return;
+		else if (m.type === "gui" && m.event.type === "jobs") {
+			jobs = m.event.jobs;
+			if (m.event.at) skew = Math.min(skew ?? Infinity, Date.now() - m.event.at);
+		} else return;
 		for (const s of subs) s(jobs);
 	});
 }
@@ -39,6 +46,54 @@ export function jobStatus(j: JobInfo): string {
 	if (j.state === "queued") return j.after.length ? `queued after ${j.after.at(-1)}` : "waiting for a free slot";
 	if (j.state === "aborted") return j.abortedBy === "user" ? "cancelled" : "aborted";
 	return j.state;
+}
+
+/** The hub's "now" as this page sees it. */
+export const hubNow = () => Date.now() - (skew ?? 0);
+
+/** Re-renders every `ms` while `on` (a running job's clock); does nothing otherwise. */
+export function useTick(on: boolean, ms = 1000): number {
+	const [, set] = useState(0);
+	useEffect(() => {
+		if (!on) return;
+		const t = setInterval(() => set((n) => n + 1), ms);
+		return () => clearInterval(t);
+	}, [on, ms]);
+	return hubNow();
+}
+
+/** 47s, 2m 14s, 1h 03m. */
+export function fmtDuration(ms: number): string {
+	const s = Math.max(0, Math.floor(ms / 1000));
+	if (s < 60) return `${s}s`;
+	const m = Math.floor(s / 60);
+	if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+	return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/** Seconds of silence after which a running job says so (it may be in a long, quiet command). */
+export const QUIET_MS = 30_000;
+
+export interface Pulse {
+	/** Time since the job started. */
+	elapsed: number;
+	/** Time since Claude Code last sent anything. */
+	quiet: number;
+	/** True after QUIET_MS without events. */
+	silent: boolean;
+}
+
+export function pulseOf(j: JobInfo, now: number): Pulse | undefined {
+	if (j.state !== "running" || !j.startedAt) return undefined;
+	const quiet = now - (j.lastEventAt ?? j.startedAt);
+	return { elapsed: now - j.startedAt, quiet, silent: quiet >= QUIET_MS };
+}
+
+/** Slugs of nodes with a running Claude Code job (and, separately, with only queued ones). */
+export function busyNodes(list: JobInfo[]): { running: Set<string>; queued: Set<string> } {
+	const running = new Set(list.filter((j) => j.state === "running").map((j) => j.node));
+	const queued = new Set(list.filter((j) => j.state === "queued" && !running.has(j.node)).map((j) => j.node));
+	return { running, queued };
 }
 
 export const cancelJob = (id: string) => api.command(`/claude-abort ${id}`);

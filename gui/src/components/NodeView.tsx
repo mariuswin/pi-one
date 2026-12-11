@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type JobInfo, type NodeDetail, onServer, type TranscriptLine } from "../api";
 import { isActive, jobStatus, useJobs } from "../jobs";
-import { JobDock, type Role, ToolChip, ToolRow, Turn } from "./ChatParts";
+import { JobDock, LiveStrip, type Role, ToolChip, ToolRow, Turn } from "./ChatParts";
 import { Composer } from "./Composer";
 import { Markdown } from "./Markdown";
 
@@ -216,7 +216,7 @@ function ClaudePanel({ node, reload, onOpenNode }: { node: NodeDetail; reload: (
 					lines={lines}
 					who={{ role: "claude", label: "Claude Code" }}
 					empty={`Claude Code works headless in ${node.cwd ?? "the node folder"}, in the node's sandbox. Give it a brief.`}
-					tail={here.length ? here.map((j) => <JobTurns key={j.id} job={j} />) : undefined}
+					tail={here.length ? here.map((j) => <JobTurns key={j.id} job={j} jobs={jobs} />) : undefined}
 				/>
 				<Composer
 					busy={false}
@@ -246,18 +246,17 @@ function ClaudePanel({ node, reload, onOpenNode }: { node: NodeDetail; reload: (
 }
 
 /** A job in the transcript: its brief (as a prompt), then its live activity or its place in the queue. */
-function JobTurns({ job }: { job: JobInfo }) {
-	const lines = job.progress ? job.progress.split("\n").slice(-6) : [];
+function JobTurns({ job, jobs }: { job: JobInfo; jobs: JobInfo[] }) {
+	// What it did so far, below what it does now (the newest line is the strip's "now").
+	const lines = job.progress ? job.progress.split("\n").slice(-5) : [];
 	return (
 		<>
 			<Turn role="user" label="Prompt">
 				<div className="user-text">{job.brief}</div>
 			</Turn>
 			<Turn role="claude" label="Claude Code" live={job.state === "running"}>
-				<ToolRow>
-					<ToolChip label={`${job.id} ${jobStatus(job)}`} state={job.state === "running" ? "running" : "queued"} />
-				</ToolRow>
-				{job.state === "running" && (lines.length ? <div className="job-progress">{lines.join("\n")}</div> : <div className="muted thinking">working…</div>)}
+				<LiveStrip job={job} jobs={jobs} />
+				{job.state === "running" && lines.length > 0 && <div className="job-progress">{lines.join("\n")}</div>}
 			</Turn>
 		</>
 	);

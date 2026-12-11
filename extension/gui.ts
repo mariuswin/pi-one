@@ -129,7 +129,7 @@ export function streamJobs(st: HubState): () => void {
 	let timer: NodeJS.Timeout | undefined;
 	const flush = () => {
 		timer = undefined;
-		emitGui(st.ctx, { type: "jobs", jobs: hub.claude.snapshot() });
+		emitGui(st.ctx, { type: "jobs", jobs: hub.claude.snapshot(), at: Date.now() });
 	};
 	const changed = () => {
 		timer ??= setTimeout(flush, 150);

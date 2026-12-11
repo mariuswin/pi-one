@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { Graph, GraphNode } from "../api";
+import { busyNodes, useJobs } from "../jobs";
 import { KIND_COLORS } from "./GraphView";
 
 /**
@@ -10,6 +11,14 @@ export function TreeView({ graph, onOpen, active }: { graph: Graph; onOpen: (slu
 	const [filter, setFilter] = useState("");
 	const [closed, setClosed] = useState<Set<string>>(new Set());
 	const [archivedOpen, setArchivedOpen] = useState(false);
+	const busy = busyNodes(useJobs());
+	/** A pulsing dot while Claude Code works in the node; a hollow one while its jobs wait. */
+	const working = (slug: string) =>
+		busy.running.has(slug) ? (
+			<span className="busy-dot" title="Claude Code is working here" aria-label="working" />
+		) : busy.queued.has(slug) ? (
+			<span className="busy-dot queued" title="Claude Code jobs wait here" aria-label="queued" />
+		) : null;
 
 	const nodes = useMemo(() => graph.nodes.filter((n) => !n.mergedInto && n.status !== "archived"), [graph]);
 	const archived = useMemo(() => graph.nodes.filter((n) => !n.mergedInto && n.status === "archived").sort((a, b) => a.title.localeCompare(b.title)), [graph]);
@@ -50,6 +59,7 @@ export function TreeView({ graph, onOpen, active }: { graph: Graph; onOpen: (slu
 					<span className="tree-label" onClick={() => onOpen(n.slug)}>
 						{n.title}
 						{n.private && <span className="lock" title="private: only your private model">🔒</span>}
+						{working(n.slug)}
 					</span>
 				</div>
 				{!isClosed && children.map((c) => row(c, depth + 1))}
@@ -67,6 +77,7 @@ export function TreeView({ graph, onOpen, active }: { graph: Graph; onOpen: (slu
 								<span className="dot" style={{ background: KIND_COLORS[n.kind] ?? "#9aa4b2" }} />
 								<span className="tree-label">
 									{n.title} <span className="muted small">{n.slug}</span>
+									{working(n.slug)}
 								</span>
 							</div>
 						))

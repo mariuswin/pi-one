@@ -1,6 +1,7 @@
 import cytoscape, { type Core, type ElementDefinition } from "cytoscape";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Graph, GraphNode } from "../api";
+import { busyNodes, useJobs } from "../jobs";
 import { onZoom, uiZoom } from "../zoom";
 
 export const KIND_COLORS: Record<string, string> = {
@@ -21,6 +22,8 @@ export function GraphView({ graph, onOpen, visible: shown }: { graph: Graph; onO
 	const [hover, setHover] = useState<GraphNode>();
 	const open = useRef(onOpen);
 	open.current = onOpen;
+	const busy = busyNodes(useJobs());
+	const busyKey = [...busy.running].sort().join(" ");
 	const nodesRef = useRef(graph.nodes);
 	nodesRef.current = graph.nodes;
 
@@ -64,6 +67,19 @@ export function GraphView({ graph, onOpen, visible: shown }: { graph: Graph; onO
 				{ selector: "node.dormant", style: { opacity: 0.45 } },
 				{ selector: "node.archived", style: { opacity: 0.25 } },
 				{ selector: "node.vault", style: { shape: "round-rectangle" } },
+				// Claude Code works in the node: a ring that breathes (two ring widths, eased by a style transition).
+				{
+					selector: "node.busy",
+					style: {
+						"border-width": () => 3 * uiZoom(),
+						"border-color": "#e0a46a",
+						"border-style": "solid",
+						"border-opacity": 0.9,
+						"transition-property": "border-opacity, border-width",
+						"transition-duration": 0.9,
+					} as cytoscape.Css.Node,
+				},
+				{ selector: "node.busy.dim", style: { "border-opacity": 0.25, "border-width": () => 6 * uiZoom() } as cytoscape.Css.Node },
 				{ selector: "node:selected", style: { "border-width": 3, "border-color": "#ffffff", "border-style": "solid" } },
 				{ selector: "edge.tree", style: { width: 1.2, "line-color": "#4c566a", "curve-style": "bezier" } },
 				{ selector: "edge.rel", style: { width: 1.5, "line-color": "#88c0d0", "line-style": "dashed", "target-arrow-shape": "triangle", "target-arrow-color": "#88c0d0", "curve-style": "bezier" } },
@@ -76,8 +92,14 @@ export function GraphView({ graph, onOpen, visible: shown }: { graph: Graph; onO
 			if (e.target === c) c.fit(undefined, 40);
 		});
 		cy.current = c;
+		// The breathing: one class toggled on the busy nodes; only while some node is busy (see below).
+		const breathe = setInterval(() => {
+			const b = c.nodes(".busy");
+			if (b.length) b.toggleClass("dim");
+		}, 1000);
 		const offZoom = onZoom(() => c.style().update());
 		return () => {
+			clearInterval(breathe);
 			offZoom();
 			c.destroy();
 		};
@@ -102,6 +124,17 @@ export function GraphView({ graph, onOpen, visible: shown }: { graph: Graph; onO
 		}
 	}, [elements, visible, shown]);
 
+	useEffect(() => {
+		const c = cy.current;
+		if (!c) return;
+		const ids = new Set(graph.nodes.filter((n) => busy.running.has(n.slug)).map((n) => n.id));
+		c.nodes().forEach((n) => {
+			n.toggleClass("busy", ids.has(n.id()));
+			if (!ids.has(n.id())) n.removeClass("dim");
+		});
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [busyKey, elements, shown]);
+
 	return (
 		<div className="graph">
 			<div className="graph-bar" title="Double-click the empty canvas to fit the view">
@@ -114,6 +147,11 @@ export function GraphView({ graph, onOpen, visible: shown }: { graph: Graph; onO
 					<span>
 						<i className="private" /> private
 					</span>
+					{busy.running.size > 0 && (
+						<span>
+							<i className="working" /> Claude Code working
+						</span>
+					)}
 				</span>
 			</div>
 			<div className="graph-canvas" ref={box} />
