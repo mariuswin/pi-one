@@ -1,6 +1,7 @@
 import cytoscape, { type Core, type ElementDefinition } from "cytoscape";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Graph, GraphNode } from "../api";
+import { onZoom, uiZoom } from "../zoom";
 
 export const KIND_COLORS: Record<string, string> = {
 	coding: "#5b9cf5",
@@ -50,9 +51,10 @@ export function GraphView({ graph, onOpen, showArchived, visible: shown }: { gra
 						"background-color": (el: cytoscape.NodeSingular) => KIND_COLORS[el.data("kind") as string] ?? "#9aa4b2",
 						label: "data(label)",
 						color: "#d8dee9",
-						"font-size": 11,
+						// Labels follow the UI zoom; the graph's own zoom (wheel) stays separate.
+						"font-size": () => 11 * uiZoom(),
 						"text-valign": "bottom",
-						"text-margin-y": 4,
+						"text-margin-y": () => 4 * uiZoom(),
 						width: "data(size)",
 						height: "data(size)",
 						"border-width": 0,
@@ -71,7 +73,11 @@ export function GraphView({ graph, onOpen, showArchived, visible: shown }: { gra
 		c.on("mouseover", "node", (e) => setHover(nodesRef.current.find((n) => n.id === e.target.id())));
 		c.on("mouseout", "node", () => setHover(undefined));
 		cy.current = c;
-		return () => c.destroy();
+		const offZoom = onZoom(() => c.style().update());
+		return () => {
+			offZoom();
+			c.destroy();
+		};
 	}, []);
 
 	useEffect(() => {

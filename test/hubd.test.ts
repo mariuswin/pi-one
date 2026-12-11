@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { GraphStore } from "../core/graph/store.ts";
 import { acquireLock, lockHolder } from "../core/lock.ts";
 import { checkFile, FileAccessError, listMarkdown } from "../hubd/files.ts";
-import { createHubd, stripThinking, toClient } from "../hubd/server.ts";
+import { cleanGuiSettings, createHubd, stripThinking, toClient } from "../hubd/server.ts";
 import { tempLayout } from "./helpers.ts";
 
 function status(fn: () => unknown): number | undefined {
@@ -157,6 +157,18 @@ describe("hubd http", () => {
 		// A page from another origin cannot post commands.
 		const post = await call("/api/command", { method: "POST", body: JSON.stringify({ text: "/graph" }), headers: { origin: "http://evil.example", "content-type": "application/json" } });
 		expect(post.status).toBe(403);
+	});
+
+	it("stores the GUI zoom in the hub folder, clamped", async () => {
+		const { call } = await start();
+		expect(await (await call("/api/settings")).json()).toEqual({ zoom: 1 });
+		const put = await call("/api/settings", { method: "PUT", body: JSON.stringify({ zoom: 1.4, other: "ignored" }) });
+		expect(await put.json()).toEqual({ zoom: 1.4 });
+		expect(JSON.parse(readFileSync(join(process.env.PI_HUB_DIR!, "gui.json"), "utf8"))).toEqual({ zoom: 1.4 });
+		expect(cleanGuiSettings({ zoom: 99 }).zoom).toBe(2.5);
+		expect(cleanGuiSettings({ zoom: "x" }).zoom).toBe(1);
+		const foreign = await call("/api/settings", { method: "PUT", body: "{}", headers: { origin: "http://evil.example" } });
+		expect(foreign.status).toBe(403);
 	});
 
 	it("reads and writes Markdown with a conflict check", async () => {

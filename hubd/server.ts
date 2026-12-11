@@ -7,14 +7,15 @@
  * reaches the browser.
  */
 import { timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { extname, join, normalize, resolve, sep } from "node:path";
+import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import type { GraphStore } from "../core/graph/store.ts";
 import { readClaudeSession, readTranscript } from "../core/import/sessions.ts";
 import { describeEvent } from "../core/lifecycle/lifecycle.ts";
 import { lockHolder } from "../core/lock.ts";
+import { hubPaths } from "../core/paths.ts";
 import { tooBroad } from "../core/policy/access.ts";
 import { GUI_WIDGET } from "../core/gui-protocol.ts";
 import { checkFile, FileAccessError, IMAGE_TYPES, listMarkdown, writeMarkdown } from "./files.ts";
@@ -91,6 +92,34 @@ export function toClient(rec: PiRecord): ClientMessage | undefined {
 	if (rec.type === "tool_execution_end") return { type: "pi", record: { type: rec.type, toolCallId: rec.toolCallId, toolName: rec.toolName, isError: rec.isError } };
 	if (rec.type === "tool_execution_update") return undefined;
 	return { type: "pi", record: rec };
+}
+
+/** GUI preferences. Only known keys with sane values are kept. */
+export interface GuiSettings {
+	/** UI scale factor; 1 = default size. */
+	zoom: number;
+}
+export const ZOOM_MIN = 0.7;
+export const ZOOM_MAX = 2.5;
+
+export function cleanGuiSettings(raw: unknown): GuiSettings {
+	const z = Number((raw as { zoom?: unknown } | null)?.zoom);
+	return { zoom: Number.isFinite(z) ? Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(z * 100) / 100)) : 1 };
+}
+
+export function readGuiSettings(): GuiSettings {
+	try {
+		return cleanGuiSettings(JSON.parse(readFileSync(hubPaths.guiSettings(), "utf8")));
+	} catch {
+		return cleanGuiSettings({});
+	}
+}
+
+export function writeGuiSettings(patch: unknown): GuiSettings {
+	const next = cleanGuiSettings({ ...readGuiSettings(), ...(patch as object) });
+	mkdirSync(dirname(hubPaths.guiSettings()), { recursive: true });
+	writeFileSync(hubPaths.guiSettings(), `${JSON.stringify(next, null, "\t")}\n`);
+	return next;
 }
 
 export function graphJson(graph: GraphStore) {
@@ -244,6 +273,10 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 				const info = src.tool === "claude" ? readClaudeSession(src.path)?.info : undefined;
 				return send(res, 200, { tool: src.tool, sessionId: src.session_id ?? info?.sessionId ?? null, lines: readTranscript(src.path, src.tool).slice(-600) });
 			}
+			case "GET /api/settings":
+				return send(res, 200, readGuiSettings());
+			case "PUT /api/settings":
+				return send(res, 200, writeGuiSettings(await json<unknown>()));
 			case "GET /api/changes":
 				return send(res, 200, g.lifecycleEvents({ includeUndone: true, limit: 100 }).map((e) => ({ id: e.id, at: e.at, action: e.action, auto: !!e.auto, text: describeEvent(g, e), undone: !!e.undone_at })));
 			case "GET /api/file": {

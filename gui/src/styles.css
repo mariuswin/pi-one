@@ -11,7 +11,10 @@
 	--ok: #7cc47c;
 	color-scheme: dark;
 	font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
-	font-size: 14px;
+	/* UI zoom: every size below is in rem, so this one value scales the whole GUI. */
+	--ui-zoom: 1;
+	--crepe-base-font-size: calc(16px * var(--ui-zoom));
+	font-size: calc(14px * var(--ui-zoom));
 	color: var(--fg);
 	background: var(--bg);
 }
@@ -30,7 +33,7 @@ button {
 	color: var(--fg);
 	border: 1px solid var(--line);
 	border-radius: 6px;
-	padding: 5px 10px;
+	padding: 0.3571rem 0.7143rem;
 	cursor: pointer;
 	font: inherit;
 }
@@ -55,7 +58,7 @@ button.ghost {
 button.link {
 	background: none;
 	border: none;
-	padding: 0 4px 0 0;
+	padding: 0 0.2857rem 0 0;
 	color: var(--accent);
 }
 input,
@@ -65,17 +68,17 @@ select {
 	color: var(--fg);
 	border: 1px solid var(--line);
 	border-radius: 6px;
-	padding: 6px 8px;
+	padding: 0.4286rem 0.5714rem;
 	font: inherit;
 }
 .muted {
 	color: var(--muted);
 }
 .small {
-	font-size: 12px;
+	font-size: 0.8571rem;
 }
 .pad {
-	padding: 16px;
+	padding: 1.1429rem;
 	overflow: auto;
 	height: 100%;
 }
@@ -87,7 +90,7 @@ select {
 }
 .empty {
 	color: var(--muted);
-	padding: 24px;
+	padding: 1.7143rem;
 	text-align: center;
 }
 .spacer {
@@ -95,12 +98,12 @@ select {
 }
 .pill {
 	display: inline-block;
-	font-size: 11px;
-	padding: 1px 7px;
+	font-size: 0.7857rem;
+	padding: 1px 0.5rem;
 	border-radius: 9px;
 	background: var(--bg3);
 	color: var(--muted);
-	margin-left: 6px;
+	margin-left: 0.4286rem;
 }
 .pill.working {
 	color: var(--warn);
@@ -112,8 +115,8 @@ select {
 .check {
 	display: flex;
 	align-items: center;
-	gap: 4px;
-	font-size: 12px;
+	gap: 0.2857rem;
+	font-size: 0.8571rem;
 	color: var(--muted);
 	white-space: nowrap;
 }
@@ -124,8 +127,9 @@ select {
 	height: 100vh;
 }
 .sidebar {
-	width: 280px;
-	min-width: 200px;
+	/* Capped so a large UI zoom leaves room for the main area. */
+	width: min(20rem, 34vw);
+	min-width: min(14.2857rem, 30vw);
 	background: var(--bg2);
 	border-right: 1px solid var(--line);
 	display: flex;
@@ -135,17 +139,35 @@ select {
 }
 .brand {
 	font-weight: 700;
-	padding: 12px 14px 6px;
+	padding: 0.8571rem 1rem 0.4286rem;
 	letter-spacing: 0.5px;
 }
 .side-actions {
 	display: flex;
-	gap: 6px;
-	padding: 4px 10px 8px;
+	gap: 0.4286rem;
+	padding: 0.2857rem 0.7143rem 0.5714rem;
 }
 .side-foot {
-	padding: 8px 12px;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5714rem;
+	padding: 0.5714rem 0.8571rem;
 	border-top: 1px solid var(--line);
+}
+.zoom {
+	display: flex;
+	align-items: center;
+	gap: 0.2857rem;
+}
+.zoom button {
+	padding: 0.1429rem 0.5rem;
+	min-width: 2rem;
+}
+.zoom .zoom-level {
+	min-width: 3.4rem;
+	font-variant-numeric: tabular-nums;
 }
 .main {
 	flex: 1;
@@ -156,9 +178,9 @@ select {
 .banner {
 	background: #3a2c1a;
 	color: var(--warn);
-	padding: 8px 14px;
+	padding: 0.5714rem 1rem;
 	display: flex;
-	gap: 12px;
+	gap: 0.8571rem;
 	align-items: center;
 }
 .tabbar {
@@ -170,12 +192,12 @@ select {
 .tab {
 	display: flex;
 	align-items: center;
-	gap: 8px;
-	padding: 8px 12px;
+	gap: 0.5714rem;
+	padding: 0.5714rem 0.8571rem;
 	border-right: 1px solid var(--line);
 	cursor: pointer;
 	white-space: nowrap;
-	max-width: 240px;
+	max-width: 17.1429rem;
 	color: var(--muted);
 }
 .tab span:first-child {
@@ -217,18 +239,18 @@ select {
 	min-height: 0;
 }
 .tree .search {
-	margin: 0 10px 8px;
+	margin: 0 0.7143rem 0.5714rem;
 }
 .tree-list {
 	overflow: auto;
 	flex: 1;
-	padding-bottom: 12px;
+	padding-bottom: 0.8571rem;
 }
 .tree-row {
 	display: flex;
 	align-items: center;
-	gap: 6px;
-	padding: 3px 8px;
+	gap: 0.4286rem;
+	padding: 0.2143rem 0.5714rem;
 	cursor: pointer;
 	white-space: nowrap;
 }
@@ -243,13 +265,13 @@ select {
 	opacity: 0.5;
 }
 .twisty {
-	width: 10px;
+	width: 0.7143rem;
 	color: var(--muted);
-	font-size: 10px;
+	font-size: 0.7143rem;
 }
 .dot {
-	width: 8px;
-	height: 8px;
+	width: 0.5714rem;
+	height: 0.5714rem;
 	border-radius: 50%;
 	flex: none;
 }
@@ -259,13 +281,13 @@ select {
 	flex: 1;
 }
 .lock {
-	font-size: 10px;
-	margin-left: 4px;
+	font-size: 0.7143rem;
+	margin-left: 0.2857rem;
 }
 .badge {
-	font-size: 9px;
-	margin-left: 5px;
-	padding: 0 4px;
+	font-size: 0.6429rem;
+	margin-left: 0.3571rem;
+	padding: 0 0.2857rem;
 	border-radius: 4px;
 	background: #3b3253;
 	color: #c3a6ff;
@@ -282,30 +304,30 @@ select {
 .chat-head {
 	display: flex;
 	align-items: center;
-	gap: 10px;
-	padding: 10px 18px;
+	gap: 0.7143rem;
+	padding: 0.7143rem 1.2857rem;
 	border-bottom: 1px solid var(--line);
 }
 .title {
 	font-weight: 600;
-	font-size: 15px;
+	font-size: 1.0714rem;
 }
 .chat-log {
 	flex: 1;
 	overflow: auto;
-	padding: 16px 18px;
+	padding: 1.1429rem 1.2857rem;
 	display: flex;
 	flex-direction: column;
-	gap: 10px;
+	gap: 0.7143rem;
 }
 .msg {
-	max-width: 860px;
+	max-width: 61.4286rem;
 	line-height: 1.5;
 }
 .msg.user {
 	align-self: flex-end;
 	background: #263252;
-	padding: 8px 12px;
+	padding: 0.5714rem 0.8571rem;
 	border-radius: 12px 12px 2px 12px;
 	white-space: pre-wrap;
 	max-width: 70%;
@@ -315,9 +337,9 @@ select {
 	width: 100%;
 }
 .tool {
-	font-size: 12px;
+	font-size: 0.8571rem;
 	color: var(--muted);
-	padding: 2px 0;
+	padding: 0.1429rem 0;
 }
 .tool.running {
 	color: var(--warn);
@@ -330,40 +352,40 @@ select {
 }
 .composer {
 	display: flex;
-	gap: 8px;
-	padding: 10px 18px 14px;
+	gap: 0.5714rem;
+	padding: 0.7143rem 1.2857rem 1rem;
 	border-top: 1px solid var(--line);
 	align-items: flex-end;
 }
 .composer textarea {
 	flex: 1;
-	min-height: 44px;
-	max-height: 200px;
+	min-height: 3.1429rem;
+	max-height: 14.2857rem;
 	resize: vertical;
 }
 .error-bar {
 	background: #3a1f24;
 	color: var(--err);
-	padding: 6px 12px;
+	padding: 0.4286rem 0.8571rem;
 	border-radius: 6px;
-	margin: 4px 18px;
+	margin: 0.2857rem 1.2857rem;
 	white-space: pre-wrap;
 }
 .card {
 	background: var(--bg2);
 	border: 1px solid var(--line);
 	border-radius: 8px;
-	padding: 8px 12px;
-	max-width: 860px;
+	padding: 0.5714rem 0.8571rem;
+	max-width: 61.4286rem;
 }
 .card pre {
-	margin: 6px 0 0;
+	margin: 0.4286rem 0 0;
 	white-space: pre-wrap;
-	font-size: 12px;
+	font-size: 0.8571rem;
 }
 .card-title {
 	font-weight: 600;
-	margin-bottom: 6px;
+	margin-bottom: 0.4286rem;
 }
 .node-reply summary {
 	cursor: pointer;
@@ -375,13 +397,13 @@ select {
 }
 .md pre {
 	background: var(--bg2);
-	padding: 10px;
+	padding: 0.7143rem;
 	border-radius: 6px;
 	overflow: auto;
 }
 .md code {
 	font-family: "JetBrains Mono", ui-monospace, monospace;
-	font-size: 12.5px;
+	font-size: 0.8929rem;
 }
 .md table {
 	border-collapse: collapse;
@@ -389,7 +411,7 @@ select {
 .md td,
 .md th {
 	border: 1px solid var(--line);
-	padding: 4px 8px;
+	padding: 0.2857rem 0.5714rem;
 }
 .md img {
 	max-width: 100%;
@@ -410,13 +432,13 @@ select {
 	min-height: 0;
 }
 .node-head {
-	padding: 10px 18px 0;
+	padding: 0.7143rem 1.2857rem 0;
 	border-bottom: 1px solid var(--line);
 }
 .tabs-inline {
 	display: flex;
-	gap: 6px;
-	padding: 8px 0;
+	gap: 0.4286rem;
+	padding: 0.5714rem 0;
 }
 .claude {
 	display: flex;
@@ -427,26 +449,26 @@ select {
 }
 .session-bar {
 	display: flex;
-	gap: 10px;
+	gap: 0.7143rem;
 	align-items: center;
-	padding: 8px 18px;
+	padding: 0.5714rem 1.2857rem;
 	border-bottom: 1px solid var(--line);
 }
 .session-bar select {
-	max-width: 520px;
+	max-width: 37.1429rem;
 }
 .files-bar {
 	display: flex;
-	gap: 8px;
-	margin-bottom: 6px;
+	gap: 0.5714rem;
+	margin-bottom: 0.4286rem;
 }
 .file-row,
 .change {
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
-	gap: 10px;
-	padding: 5px 6px;
+	gap: 0.7143rem;
+	padding: 0.3571rem 0.4286rem;
 	border-radius: 4px;
 	cursor: pointer;
 }
@@ -459,8 +481,8 @@ select {
 }
 .info dl {
 	display: grid;
-	grid-template-columns: 90px 1fr;
-	gap: 4px 12px;
+	grid-template-columns: 6.4286rem 1fr;
+	gap: 0.2857rem 0.8571rem;
 }
 .info dt {
 	color: var(--muted);
@@ -478,22 +500,24 @@ select {
 }
 .graph-bar {
 	display: flex;
-	gap: 6px;
-	padding: 8px 12px;
+	flex-wrap: wrap;
+	gap: 0.4286rem;
+	padding: 0.5714rem 0.8571rem;
 	border-bottom: 1px solid var(--line);
 	align-items: center;
 }
 .legend {
 	display: flex;
-	gap: 12px;
+	flex-wrap: wrap;
+	gap: 0.2857rem 0.8571rem;
 	margin-left: auto;
-	font-size: 12px;
+	font-size: 0.8571rem;
 	color: var(--muted);
 }
 .legend i {
 	display: inline-block;
-	width: 9px;
-	height: 9px;
+	width: 0.6429rem;
+	height: 0.6429rem;
 	border-radius: 50%;
 }
 .legend i.private {
@@ -505,13 +529,13 @@ select {
 }
 .graph-hover {
 	position: absolute;
-	left: 12px;
-	bottom: 12px;
-	max-width: 480px;
+	left: 0.8571rem;
+	bottom: 0.8571rem;
+	max-width: 34.2857rem;
 	background: var(--bg2);
 	border: 1px solid var(--line);
 	border-radius: 8px;
-	padding: 8px 12px;
+	padding: 0.5714rem 0.8571rem;
 	pointer-events: none;
 }
 
@@ -523,14 +547,14 @@ select {
 }
 .editor-bar {
 	display: flex;
-	gap: 8px;
+	gap: 0.5714rem;
 	align-items: center;
-	padding: 6px 12px;
+	padding: 0.4286rem 0.8571rem;
 	border-bottom: 1px solid var(--line);
 }
 .editor-bar .path {
 	color: var(--muted);
-	font-size: 12px;
+	font-size: 0.8571rem;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -558,15 +582,15 @@ select {
 	background: var(--bg2);
 	border: 1px solid var(--line);
 	border-radius: 10px;
-	padding: 18px;
-	width: min(560px, 92vw);
+	padding: 1.2857rem;
+	width: min(40rem, 92vw);
 	max-height: 86vh;
 	display: flex;
 	flex-direction: column;
-	gap: 10px;
+	gap: 0.7143rem;
 }
 .modal-box.wide {
-	width: min(980px, 94vw);
+	width: min(70rem, 94vw);
 }
 .modal-scroll {
 	overflow: auto;
@@ -576,7 +600,7 @@ select {
 .options {
 	display: flex;
 	flex-direction: column;
-	gap: 6px;
+	gap: 0.4286rem;
 	overflow: auto;
 }
 .options button {
@@ -584,22 +608,22 @@ select {
 }
 .row {
 	display: flex;
-	gap: 8px;
+	gap: 0.5714rem;
 }
 .toasts {
 	position: fixed;
-	right: 16px;
-	bottom: 16px;
+	right: 1.1429rem;
+	bottom: 1.1429rem;
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
+	gap: 0.5714rem;
 	z-index: 60;
-	max-width: 440px;
+	max-width: 31.4286rem;
 }
 .toast {
 	background: var(--bg3);
 	border-left: 3px solid var(--accent);
-	padding: 8px 12px;
+	padding: 0.5714rem 0.8571rem;
 	border-radius: 6px;
 	cursor: pointer;
 	white-space: pre-wrap;
@@ -609,4 +633,16 @@ select {
 }
 .toast.error {
 	border-color: var(--err);
+}
+
+/* The editor theme sets its own base size on .milkdown; tie it to the UI zoom too. */
+.app .milkdown {
+	--crepe-base-font-size: calc(16px * var(--ui-zoom));
+}
+.app .milkdown .ProseMirror {
+	padding: calc(60px * var(--ui-zoom)) clamp(1.5rem, 8%, 120px);
+}
+/* Fixed px line heights in the theme would clip scaled text. */
+.app .milkdown :is(.milkdown-code-block .tools button, .milkdown-code-block .language-button, .milkdown-code-block .language-list-item, .milkdown-code-block .search-box input, .milkdown-image-block .image-wrapper .caption-input, .milkdown-top-bar *) {
+	line-height: 1.35;
 }

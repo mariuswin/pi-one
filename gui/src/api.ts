@@ -125,6 +125,8 @@ export const api = {
 	nodeFiles: (slug: string) => call<{ root: string | null; files: { path: string; rel: string; mtime: string; size: number }[] }>("GET", `/api/node/files?slug=${q(slug)}`),
 	transcript: (path: string) => call<{ tool: string; sessionId: string | null; lines: TranscriptLine[] }>("GET", `/api/transcript?path=${q(path)}`),
 	changes: () => call<Change[]>("GET", "/api/changes"),
+	settings: () => call<{ zoom: number }>("GET", "/api/settings"),
+	saveSettings: (patch: { zoom?: number }) => call<{ zoom: number }>("PUT", "/api/settings", patch),
 	readFile: (path: string) => call<{ path: string; content: string; mtime: string }>("GET", `/api/file?path=${q(path)}`),
 	writeFile: (path: string, content: string, mtime?: string) => call<{ path: string; mtime: string }>("PUT", `/api/file?path=${q(path)}`, { content, mtime }),
 	assetUrl: (path: string) => `/api/asset?path=${q(path)}`,

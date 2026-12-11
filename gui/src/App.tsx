@@ -7,6 +7,7 @@ import { HubChat } from "./components/HubChat";
 import { MarkdownEditor } from "./components/MarkdownEditor";
 import { NodeView } from "./components/NodeView";
 import { TreeView } from "./components/TreeView";
+import { ZoomControl } from "./components/ZoomControl";
 
 type Tab = { id: string; kind: "hub" } | { id: string; kind: "graph" } | { id: string; kind: "changes" } | { id: string; kind: "node"; slug: string } | { id: string; kind: "file"; path: string };
 
@@ -110,9 +111,12 @@ export function App() {
 					<button onClick={() => open({ id: "changes", kind: "changes" })}>Changes</button>
 				</div>
 				<TreeView graph={graph} onOpen={openNode} active={activeSlug} showArchived={showArchived} />
-				<label className="check side-foot">
-					<input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> show archived
-				</label>
+				<div className="side-foot">
+					<label className="check">
+						<input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> show archived
+					</label>
+					<ZoomControl />
+				</div>
 			</aside>
 			<main className="main">
 				{(!online || !pi.running) && (

@@ -15,6 +15,8 @@ export const hubPaths = {
 	views: () => join(hubDir(), "views"),
 	snapshots: () => join(hubDir(), "views", ".snapshots"),
 	log: () => join(hubDir(), "log"),
+	/** GUI preferences (zoom); kept here because hubd's port, and so the page's storage, changes per start. */
+	guiSettings: () => join(hubDir(), "gui.json"),
 };
 
 /** Small JSON state shared by hub and node-mode instances (e.g. the hub session file for /hub). */
