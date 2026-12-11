@@ -1,6 +1,10 @@
+import { fileURLToPath } from "node:url";
 import type { GraphStore } from "./graph/store.ts";
 import type { NodeRow, VaultRow } from "./graph/types.ts";
 import type { ReadyTaskInfo } from "./hub.ts";
+
+/** How the hub runs the repair CLI: with the node binary pi itself runs on. */
+const ADMIN = `${process.execPath} --experimental-transform-types --no-warnings ${fileURLToPath(new URL("../bin/pi-one-admin.ts", import.meta.url))}`;
 
 export const NODE_REPLY_TYPE = "hub-node-reply";
 
@@ -48,6 +52,9 @@ export function buildHubMap({ graph, focus, ready, vaults, tasksNote, changes = 
 		"Sessions are managed automatically: nodes are merged, split, compacted into a fresh session, set dormant or archived",
 		"without asking. Nothing is deleted. Mention recent changes when they matter to the user; graph_changes lists them,",
 		"graph_undo reverts one when the user asks, node_restore brings an archived node back.",
+		"Deliberate repairs the automatic management does not make (move a node to another parent, change its privacy,",
+		"point it at another folder, hand past sessions to another node, force a summary refresh) go through",
+		`\`${ADMIN} help\` in the shell; each change is recorded and undoable like the automatic ones.`,
 		"",
 		"## Nodes",
 		...(tree.length ? tree : ["(no nodes yet)"]),

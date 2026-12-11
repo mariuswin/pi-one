@@ -21,6 +21,7 @@ import type { GraphStore } from "../graph/store.ts";
 import type { LifecycleEventRow, NodeRow, NodeStatus } from "../graph/types.ts";
 import type { Hub } from "../hub.ts";
 import { readPiSession } from "../import/sessions.ts";
+import { describeRepair, isRepair, undoRepair } from "./repair.ts";
 import { logEvent } from "../log.ts";
 import { hubDir } from "../paths.ts";
 import { tooBroad, within } from "../policy/access.ts";
@@ -544,6 +545,9 @@ export class Lifecycle {
 					this.graph.updateNode(node.id, { sessionFile: u.sessionFile, brief: u.prevBrief, tokens: u.prevTokens });
 					break;
 				}
+				default:
+					// Deliberate repairs (bin/pi-one-admin.ts); unknown actions throw instead of being marked undone.
+					undoRepair(this.graph, e);
 			}
 			this.graph.markUndone(e.id);
 		});
@@ -597,5 +601,7 @@ export function describeEvent(graph: GraphStore, e: LifecycleEventRow): string {
 		}
 		case "compact":
 			return `${n} compacted: fresh session with a brief (${e.reason})`;
+		default:
+			return isRepair(e.action) ? `${describeRepair(graph, e)} · repair` : `${n}: ${e.action}`;
 	}
 }

@@ -63,6 +63,33 @@ A merge or split the user undid is not done again. The sweep runs 15 s after sta
 keep their owner slug; an archived owner still shows them), and project nodes in different folders
 are never merged automatically.
 
+## Graph repairs (pi-one-admin)
+
+Deliberate changes the automatic management does not make. The hub runs them in its shell (its
+instructions carry the exact command); you can too:
+
+```sh
+nix develop -c node --experimental-transform-types --no-warnings bin/pi-one-admin.ts <command> …
+```
+
+| Command | Effect |
+| --- | --- |
+| `reparent <slug> <parent-slug\|->` | Move a node and its subtree (`-` = top level). Cycles are refused. Nodes whose effective privacy changes get their summaries marked stale. |
+| `privacy <slug> --private\|--public [--force]` | Set the node's own private flag. Descendants inherit it; every node whose effective privacy changes gets its summaries marked stale, so the next pass rewrites them with the model class it has now. `--public` is refused while an ancestor is private, and for a node in a private folder without `--force`. |
+| `move-cwd <slug> <dir> [--force]` | Point the node at another existing folder; its own grants inside the old folder move along. Refused when another node works there (they would be merged) or when the folder is private and the node is not (without `--force`). |
+| `reassign-sessions <from> <to> --session <id\|path> …` | Hand past sessions (`session_source` rows) to another node, as readable past sessions. The live session cannot be moved; sessions of a private node never go to a non-private one. All or nothing. |
+| `stale-summaries <slug>` | Refresh the node's summary on the next lifecycle pass. |
+| `show <slug> [--json]` | Structural facts: parent, children, kind, status, privacy (own or inherited), model class, folder, session counts, grants, whether the summary is stale. |
+| `undo <change-id>` | Revert one repair (later changes on the same nodes first). |
+
+Every repair is one short transaction through the graph store (`core/lifecycle/repair.ts`) and is
+recorded in `lifecycle_event` (`auto = 0`) with its undo data, so `/changes` lists it and `/undo`
+reverts it as well. The CLI waits and retries while the database is busy. It works on identifiers
+only: no command reads or prints summaries, briefs or session contents, and its log lines (in
+`lifecycle.jsonl`, `by: pi-one-admin`) carry ids and slugs. Session files are never touched. A
+running hub notices changed folders, privacy, ancestry or grants on the node's next turn and rebuilds
+the node's session with the new access rules.
+
 ## Commands
 
 You rarely need these: the first start sets everything up, and nodes are used through `/focus`.
@@ -393,11 +420,11 @@ core/          all logic; no imports from the TUI or the extension API
   policy/      allowlist, guarded file tools, bubblewrap sandbox
   import/      /onboard: pi and Claude Code session import, past_sessions
   claude/      claude_code: headless Claude Code in the sandbox; node_create
-  lifecycle/   automatic session management and its undo; graph_changes/graph_undo/node_restore
+  lifecycle/   automatic session management, repairs (repair.ts) and their undo; graph_changes/graph_undo/node_restore
 extension/     the thin pi extension: commands, routing, rendering, GUI commands (gui.ts)
 hubd/          local server for the GUI: pi over RPC, API, file access
 gui/           React app (src/) and the Tauri window (src-tauri/)
-bin/           pi-one-gui launcher
+bin/           pi-one-gui launcher, pi-one-admin (graph repairs)
 kinds/         bundled node kinds
 skills/        bundled skills (delegate-to-claude-code)
 rules/         bundled rule packs
@@ -418,7 +445,7 @@ nix/, flake.nix  pinned bd and a dev shell
 | `vault` | Notes vaults: path, owning notes node, default flag. |
 | `path_grant` | Paths granted to a node and its descendants (`ro`/`rw`). |
 | `session_source` | Past sessions per node: imported pi and Claude Code sessions, sessions rotated out by a compaction or taken over by a merge. `adopted = 1` marks the live one. `node.private` marks private nodes. |
-| `lifecycle_event` | Every session management action (`dormant`, `archive`, `restore`, `merge`, `split`, `compact`) with reason, `auto` flag, undo data and `undone_at`. |
+| `lifecycle_event` | Every session management action (`dormant`, `archive`, `restore`, `merge`, `split`, `compact`) and every repair (`reparent`, `privacy`, `move_cwd`, `reassign`, `stale`) with reason, `auto` flag, undo data and `undone_at`. |
 | `meta` | Small key/value state (last semantic merge check). |
 
 ## Development

@@ -82,7 +82,9 @@ export class GraphStore {
 		}
 	}
 
+	/** Runs fn in one write transaction; inside an open transaction it just joins it. */
 	tx<T>(fn: () => T): T {
+		if (this.db.isTransaction) return fn();
 		this.db.exec("BEGIN IMMEDIATE");
 		try {
 			const r = fn();
@@ -497,6 +499,16 @@ export class GraphStore {
 	/** Moves an imported or rotated session to another node and sets whether it is the node's live session. */
 	setSessionSourceNode(path: string, nodeId: string, adopted?: number): void {
 		this.db.prepare("UPDATE session_source SET node_id = ?, adopted = COALESCE(?, adopted) WHERE path = ?").run(nodeId, adopted ?? null, path);
+	}
+
+	/** Moves the grant rows of a node from one path to another (same mode). */
+	moveGrant(nodeId: string, from: string, to: string): void {
+		this.db.prepare("UPDATE path_grant SET path = ? WHERE node_id = ? AND path = ?").run(resolve(to), nodeId, resolve(from));
+	}
+
+	/** Grants given to this node itself (not inherited). */
+	ownGrants(nodeId: string): PathGrantRow[] {
+		return this.db.prepare("SELECT * FROM path_grant WHERE node_id = ? ORDER BY path").all(nodeId) as unknown as PathGrantRow[];
 	}
 
 	/** Removes only the index row (used by undo); the session file itself is never touched. */

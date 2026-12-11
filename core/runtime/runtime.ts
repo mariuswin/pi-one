@@ -67,6 +67,8 @@ export interface NodeRuntimeOptions {
 
 interface OpenNode {
 	session: AgentSession;
+	/** What the session was built from (folder, ancestry, privacy, grants); see structure(). */
+	structure: string;
 	lastUsed: number;
 	modelNote?: string;
 	lastFallback?: string;
@@ -116,9 +118,13 @@ export class NodeRuntime {
 	/** Opens (or creates) the session of a node. */
 	async openNode(nodeId: string): Promise<AgentSession> {
 		const existing = this.open.get(nodeId);
-		if (existing) {
-			existing.lastUsed = Date.now();
-			return existing.session;
+		// The graph can change under an open session (another process, e.g. pi-one-admin): a session
+		// keeps the folder, access rules and context it was built with, so rebuild it when they moved.
+		if (existing && this.active?.nodeId !== nodeId && existing.structure !== this.structure(nodeId)) this.dispose(nodeId);
+		const current = this.open.get(nodeId);
+		if (current) {
+			current.lastUsed = Date.now();
+			return current.session;
 		}
 		let p = this.opening.get(nodeId);
 		if (!p) {
@@ -199,7 +205,7 @@ export class NodeRuntime {
 			session.setSessionName(`[hub] ${node.title}`);
 		}
 
-		const entry: OpenNode = { session, lastUsed: Date.now(), modelNote: resolved.fallback, lastFallback: resolved.fallback };
+		const entry: OpenNode = { session, structure: this.structure(nodeId), lastUsed: Date.now(), modelNote: resolved.fallback, lastFallback: resolved.fallback };
 		this.open.set(nodeId, entry);
 		return entry;
 	}
@@ -319,6 +325,14 @@ export class NodeRuntime {
 		if (resolved.model && (cur?.provider !== resolved.model.provider || cur?.id !== resolved.model.id)) await session.setModel(resolved.model);
 		if (resolved.thinking && session.thinkingLevel !== resolved.thinking) session.setThinkingLevel(resolved.thinking);
 		logEvent("routing", { action: "node_turn", node: node.slug, private: this.opts.graph.isPrivate(node.id), provider: session.model?.provider, model: session.model?.id });
+	}
+
+	/** Fingerprint of everything a session's tools and context are built from. */
+	private structure(nodeId: string): string {
+		const g = this.opts.graph;
+		const n = g.getNode(nodeId);
+		if (!n) return "";
+		return JSON.stringify([n.cwd, n.session_file, n.kind, g.isPrivate(nodeId), g.path(nodeId).map((a) => a.id), g.effectiveGrants(nodeId).map((x) => `${x.mode}:${x.path}`).sort()]);
 	}
 
 	/** Private nodes (or children of private nodes) run only on the `private` class. */

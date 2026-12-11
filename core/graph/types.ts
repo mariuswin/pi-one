@@ -34,7 +34,9 @@ export interface NodeRow {
 	merged_into: string | null;
 }
 
-export type LifecycleAction = "dormant" | "archive" | "restore" | "merge" | "split" | "compact";
+export type LifecycleAction = "dormant" | "archive" | "restore" | "merge" | "split" | "compact" | RepairAction;
+/** Deliberate repairs through bin/pi-one-admin.ts (never automatic). */
+export type RepairAction = "reparent" | "privacy" | "move_cwd" | "reassign" | "stale";
 
 export interface LifecycleEventRow {
 	id: string;

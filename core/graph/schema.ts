@@ -128,4 +128,24 @@ export const migrations: string[] = [
 		value  TEXT NOT NULL
 	);
 	`,
+	// 4: deliberate graph repairs (bin/pi-one-admin.ts) are recorded and undoable like the automatic
+	// actions. SQLite cannot change a CHECK constraint in place, so the table is rebuilt.
+	`
+	CREATE TABLE lifecycle_event_v4 (
+		id         TEXT PRIMARY KEY,
+		at         TEXT NOT NULL,
+		action     TEXT NOT NULL CHECK (action IN ('dormant','archive','restore','merge','split','compact','reparent','privacy','move_cwd','reassign','stale')),
+		node_id    TEXT NOT NULL REFERENCES node(id),
+		other_id   TEXT REFERENCES node(id),
+		reason     TEXT NOT NULL,
+		undo       TEXT NOT NULL DEFAULT '{}',
+		auto       INTEGER NOT NULL DEFAULT 1,
+		undone_at  TEXT
+	);
+	INSERT INTO lifecycle_event_v4 (rowid, id, at, action, node_id, other_id, reason, undo, auto, undone_at)
+		SELECT rowid, id, at, action, node_id, other_id, reason, undo, auto, undone_at FROM lifecycle_event;
+	DROP TABLE lifecycle_event;
+	ALTER TABLE lifecycle_event_v4 RENAME TO lifecycle_event;
+	CREATE INDEX lifecycle_event_node ON lifecycle_event(node_id);
+	`,
 ];
