@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -124,6 +124,9 @@ export function nodeCreateTool(hub: Hub): ToolDefinition {
 			if (cwd && !existsSync(cwd)) throw new ToolRuleError("folder-missing", `Folder ${cwd} does not exist.`);
 			const existing = cwd ? hub.graph.nodeByCwd(cwd) : undefined;
 			if (existing) return ok(`A node for ${cwd} exists already: ${existing.slug}.`, { slug: existing.slug });
+			// An archived node of the folder comes back instead of a duplicate.
+			const archived = cwd ? hub.graph.listNodes({ status: "archived" }).find((n) => n.cwd === resolve(cwd) && !n.merged_into) : undefined;
+			if (archived) return ok(`${hub.lifecycle.restore(archived)} It is the node for ${cwd}.`, { slug: archived.slug });
 			const kind = p.kind ?? (cwd && existsSync(join(cwd, ".git")) ? "coding" : "general");
 			const parent = p.parent ? hub.graph.requireSlug(p.parent) : undefined;
 			const n = hub.createNode({ kind, title: p.title, cwd: cwd ?? null, parentId: parent?.id, private: p.private });

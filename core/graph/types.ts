@@ -26,6 +26,28 @@ export interface NodeRow {
 	created_at: string;
 	/** 1 = private: runs only on the `private` model class (default: the hub's model). Inherited by descendants. */
 	private: number;
+	/** When summary_l0/l1 were last written; older than last_active means the summary is stale. */
+	summary_at: string | null;
+	/** Context handed to the node's next fresh session (after a compaction, a merge or a split). */
+	brief: string | null;
+	/** Set when the node was merged into another node (it is archived then). */
+	merged_into: string | null;
+}
+
+export type LifecycleAction = "dormant" | "archive" | "restore" | "merge" | "split" | "compact";
+
+export interface LifecycleEventRow {
+	id: string;
+	at: string;
+	action: LifecycleAction;
+	node_id: string;
+	other_id: string | null;
+	reason: string;
+	/** JSON with what is needed to undo the action. */
+	undo: string;
+	/** 1 = done by the automatic session management, 0 = by a command. */
+	auto: number;
+	undone_at: string | null;
 }
 
 export interface NewNode {
@@ -51,6 +73,9 @@ export interface NodeUpdate {
 	tokens?: number;
 	lastActive?: string;
 	private?: boolean;
+	summaryAt?: string | null;
+	brief?: string | null;
+	mergedInto?: string | null;
 }
 
 export type GrantMode = "ro" | "rw";

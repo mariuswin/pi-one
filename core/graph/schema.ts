@@ -102,4 +102,30 @@ export const migrations: string[] = [
 	);
 	CREATE INDEX session_source_node ON session_source(node_id);
 	`,
+	// 3: automatic session management (lifecycle). Session files are never changed; every action is a
+	// row change recorded in lifecycle_event together with the data needed to undo it.
+	`
+	ALTER TABLE node ADD COLUMN summary_at TEXT;
+	ALTER TABLE node ADD COLUMN brief TEXT;
+	ALTER TABLE node ADD COLUMN merged_into TEXT REFERENCES node(id);
+	UPDATE node SET summary_at = COALESCE(last_active, created_at) WHERE summary_l0 IS NOT NULL;
+
+	CREATE TABLE lifecycle_event (
+		id         TEXT PRIMARY KEY,
+		at         TEXT NOT NULL,
+		action     TEXT NOT NULL CHECK (action IN ('dormant','archive','restore','merge','split','compact')),
+		node_id    TEXT NOT NULL REFERENCES node(id),
+		other_id   TEXT REFERENCES node(id),
+		reason     TEXT NOT NULL,
+		undo       TEXT NOT NULL DEFAULT '{}',
+		auto       INTEGER NOT NULL DEFAULT 1,
+		undone_at  TEXT
+	);
+	CREATE INDEX lifecycle_event_node ON lifecycle_event(node_id);
+
+	CREATE TABLE meta (
+		key    TEXT PRIMARY KEY,
+		value  TEXT NOT NULL
+	);
+	`,
 ];

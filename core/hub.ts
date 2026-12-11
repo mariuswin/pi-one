@@ -4,13 +4,15 @@ import { dirname, join, resolve } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { GraphStore } from "./graph/store.ts";
-import type { ItemRow, ModelClass, NewNode, NodeRow, VaultKind, VaultRow } from "./graph/types.ts";
+import type { ItemRow, LifecycleEventRow, ModelClass, NewNode, NodeRow, VaultKind, VaultRow } from "./graph/types.ts";
 import type { Task, TaskOrigin } from "./tasks/types.ts";
 import { hubDir, hubPaths } from "./paths.ts";
 import { loadKinds, type KindTemplate } from "./runtime/kinds.ts";
 import { type ResolvableClass, resolveModelClass } from "./runtime/models.ts";
 import { NodeRuntime } from "./runtime/runtime.ts";
-import { summarizeNode } from "./runtime/summaries.ts";
+import { summarizeNode, type Topic } from "./runtime/summaries.ts";
+import { Lifecycle } from "./lifecycle/lifecycle.ts";
+import { lifecycleTools } from "./lifecycle/tools.ts";
 import { applyImport, type ImportPlan, type ImportResult, readTranscript } from "./import/sessions.ts";
 import { pastSessionTools } from "./import/tools.ts";
 import { claudeCodeTool, nodeCreateTool } from "./claude/tools.ts";
@@ -41,6 +43,8 @@ export interface HubEvents {
 	item_changed: [{ node: NodeRow; item: ItemRow }];
 	notice: [{ level: "info" | "warning" | "error"; text: string }];
 	rules_ran: [{ result: RulesRunResult; trigger: string }];
+	/** The automatic session management (or an undo) changed the graph. */
+	graph_changed: [{ events: LifecycleEventRow[]; text: string }];
 }
 
 export interface HubOptions {
@@ -71,6 +75,8 @@ export class Hub {
 	readonly rules: RuleEngine;
 	/** Markdown task lists; started by the hub extension in hub mode only. */
 	readonly views: TaskViews;
+	/** Automatic session management: summaries, split, compaction, dormant/archive, merge. */
+	readonly lifecycle: Lifecycle;
 	private modelRuntimePromise: Promise<ModelRuntime> | undefined;
 	/** Extra shared-tool providers (tasks, notes) registered by later modules. */
 	private readonly toolProviders: ((owner: NodeRow | undefined) => ToolDefinition[])[] = [];
@@ -82,11 +88,12 @@ export class Hub {
 		mkdirSync(hubDir(), { recursive: true });
 		this.graph = new GraphStore(opts.graphPath ?? hubPaths.graph());
 		this.kinds = opts.kinds ?? loadKinds();
+		this.lifecycle = new Lifecycle(this);
 		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
 		this.addToolProvider((owner) => notesTools(this, owner));
 		this.addToolProvider((owner) => pastSessionTools(this, owner));
 		// Hub-only tools: act on the graph and delegate to Claude Code.
-		this.addToolProvider((owner) => (owner ? [] : [nodeCreateTool(this), claudeCodeTool(this)]));
+		this.addToolProvider((owner) => (owner ? [] : [nodeCreateTool(this), claudeCodeTool(this), ...lifecycleTools(this)]));
 		this.rules = new RuleEngine(this.graph, () => this.tasks(), opts.rulePackDirs);
 		this.views = new TaskViews(this.graph, () => this.tasks());
 		// Rule triggers: completed tasks and property changes re-derive tasks of nodes with rule packs.
@@ -121,6 +128,7 @@ export class Hub {
 				sharedTools: (node) => this.sharedTools(node),
 				nodeContext: (node) => this.nodeContext(node),
 				askWrite: (node, path) => this.approveWrite(node, path),
+				onTurnEnd: (node) => this.lifecycle.afterTurn(node),
 			});
 		}
 	}
@@ -207,6 +215,8 @@ export class Hub {
 		if (parent?.summary_l1 && (!this.graph.isPrivate(parent.id) || this.graph.isPrivate(node.id))) {
 			lines.push(`Parent node "${parent.title}" summary: ${parent.summary_l1}`);
 		}
+		// Set by the session management: a handover after a compaction, merged-in nodes, a split.
+		if (node.brief) lines.push("", "## Brief from earlier sessions of this node", node.brief, "Earlier sessions are readable with past_sessions.");
 		return lines.join("\n");
 	}
 
@@ -217,16 +227,29 @@ export class Hub {
 
 	/** Regenerates L0 and L1 of a node with the `cheap` model class (`private` for private nodes). */
 	async summarize(nodeId: string, signal?: AbortSignal): Promise<NodeRow> {
+		return (await this.summarizeDetailed(nodeId, { signal })).node;
+	}
+
+	/**
+	 * Like summarize; with `topicsMinMessages`, sessions with at least that many messages are also
+	 * checked for clearly separate projects (split candidates).
+	 */
+	async summarizeDetailed(nodeId: string, opts: { signal?: AbortSignal; topicsMinMessages?: number } = {}): Promise<{ node: NodeRow; topics?: Topic[] }> {
 		if (!this.runtime) throw new Error("Summaries need the hub runtime.");
 		const node = this.graph.requireNode(nodeId);
+		// Taken before the model call: a turn that ends meanwhile leaves the summary stale.
+		const startedAt = new Date().toISOString();
 		const session = await this.runtime.openNode(nodeId);
 		// Private nodes are summarized by the trusted `private` model, never by `cheap`.
 		const cls = this.graph.isPrivate(node.id) ? "private" : "cheap";
 		const { model, fallback } = await this.resolveModel(cls);
 		if (!model) throw new Error(`No model for class "${cls}"${fallback ? ` (${fallback})` : ""}.`);
 		const mr = await this.modelRuntime();
-		const s = await summarizeNode(mr, model, node, session.messages, signal);
-		return this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1 });
+		const count = session.messages.filter((m) => m.role === "user" || m.role === "assistant").length;
+		const askTopics = opts.topicsMinMessages !== undefined && count >= opts.topicsMinMessages;
+		const s = await summarizeNode(mr, model, node, session.messages, opts.signal, { askTopics });
+		const updated = this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1, summaryAt: startedAt });
+		return { node: updated, topics: askTopics ? s.topics : undefined };
 	}
 
 	/** Set by the UI: asks the user whether a node may write outside its folder. */
@@ -264,7 +287,7 @@ export class Hub {
 		const messages = sources.flatMap((s) => readTranscript(s.path, s.tool).map((l) => ({ role: l.role, content: l.text })));
 		if (!messages.length) return node;
 		const s = await summarizeNode(await this.modelRuntime(), model, node, messages as never, signal);
-		return this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1 });
+		return this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1, summaryAt: new Date().toISOString() });
 	}
 
 	private rulesQueue: Promise<unknown> = Promise.resolve();

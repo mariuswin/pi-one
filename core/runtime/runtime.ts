@@ -61,6 +61,8 @@ export interface NodeRuntimeOptions {
 	agentDir?: string;
 	/** Session directory override (tests). Default: pi's per-cwd session dir, so `pi -r` finds nodes. */
 	sessionDir?: string;
+	/** Called after every finished node turn, once the runtime is free again. */
+	onTurnEnd?: (node: NodeRow, result: NodeTurnResult) => void;
 }
 
 interface OpenNode {
@@ -212,6 +214,7 @@ export class NodeRuntime {
 		let toolCalls = 0;
 		let error: string | undefined;
 		let aborted = false;
+		let finished: NodeTurnResult | undefined;
 		try {
 			const session = await this.openNode(nodeId);
 			this.active.session = session;
@@ -274,10 +277,12 @@ export class NodeRuntime {
 			};
 			entry.modelNote = undefined;
 			onEvent?.({ type: "turn_end", node, result });
+			finished = result;
 			return result;
 		} finally {
 			unsubscribe?.();
 			this.active = undefined;
+			if (finished) this.opts.onTurnEnd?.(this.opts.graph.getNode(nodeId) ?? node, finished);
 		}
 	}
 

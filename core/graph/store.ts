@@ -5,6 +5,8 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { migrations } from "./schema.ts";
 import type {
 	GrantMode,
+	LifecycleAction,
+	LifecycleEventRow,
 	PathGrantRow,
 	SessionSourceRow,
 	EdgeRow,
@@ -249,6 +251,9 @@ export class GraphStore {
 			tokens: "tokens",
 			lastActive: "last_active",
 			private: "private",
+			summaryAt: "summary_at",
+			brief: "brief",
+			mergedInto: "merged_into",
 		};
 		const sets: string[] = [];
 		const params: Row = { id };
@@ -281,7 +286,7 @@ export class GraphStore {
 	/** Throws unless the node may receive focus. */
 	assertFocusable(id: string): NodeRow {
 		const n = this.requireNode(id);
-		if (n.status === "archived") throw new GraphError("no-focus-archived", `Node "${n.slug}" is archived and cannot be focused.`);
+		if (n.status === "archived") throw new GraphError("no-focus-archived", `Node "${n.slug}" is archived and cannot be focused. Bring it back with node_restore or /restore ${n.slug}.`);
 		return n;
 	}
 
@@ -489,8 +494,95 @@ export class GraphStore {
 		return (nodeId ? this.db.prepare(q).all(nodeId) : this.db.prepare(q).all()) as unknown as SessionSourceRow[];
 	}
 
+	/** Moves an imported or rotated session to another node and sets whether it is the node's live session. */
+	setSessionSourceNode(path: string, nodeId: string, adopted?: number): void {
+		this.db.prepare("UPDATE session_source SET node_id = ?, adopted = COALESCE(?, adopted) WHERE path = ?").run(nodeId, adopted ?? null, path);
+	}
+
+	/** Removes only the index row (used by undo); the session file itself is never touched. */
+	removeSessionSource(path: string): void {
+		this.db.prepare("DELETE FROM session_source WHERE path = ?").run(path);
+	}
+
 	nodeByCwd(cwd: string): NodeRow | undefined {
 		return this.db.prepare("SELECT * FROM node WHERE cwd = ? AND status != 'archived' ORDER BY created_at LIMIT 1").get(resolve(cwd)) as unknown as NodeRow | undefined;
+	}
+
+	// ---------------------------------------------------------------- lifecycle
+
+	addLifecycleEvent(e: { action: LifecycleAction; nodeId: string; otherId?: string | null; reason: string; undo: unknown; auto?: boolean }): LifecycleEventRow {
+		const row = {
+			id: newId("e"),
+			at: now(),
+			action: e.action,
+			node_id: e.nodeId,
+			other_id: e.otherId ?? null,
+			reason: e.reason,
+			undo: JSON.stringify(e.undo ?? {}),
+			auto: e.auto === false ? 0 : 1,
+		};
+		this.db
+			.prepare("INSERT INTO lifecycle_event (id, at, action, node_id, other_id, reason, undo, auto) VALUES (:id, :at, :action, :node_id, :other_id, :reason, :undo, :auto)")
+			.run(row);
+		return this.getLifecycleEvent(row.id)!;
+	}
+
+	getLifecycleEvent(id: string): LifecycleEventRow | undefined {
+		return this.db.prepare("SELECT * FROM lifecycle_event WHERE id = ?").get(id) as LifecycleEventRow | undefined;
+	}
+
+	/** Newest first. */
+	lifecycleEvents(filter: { nodeId?: string; since?: string; includeUndone?: boolean; limit?: number } = {}): LifecycleEventRow[] {
+		const where: string[] = [];
+		const params: SQLInputValue[] = [];
+		if (filter.nodeId) {
+			where.push("(node_id = ? OR other_id = ?)");
+			params.push(filter.nodeId, filter.nodeId);
+		}
+		if (filter.since) {
+			where.push("at >= ?");
+			params.push(filter.since);
+		}
+		if (!filter.includeUndone) where.push("undone_at IS NULL");
+		params.push(filter.limit ?? 50);
+		return this.db
+			.prepare(`SELECT * FROM lifecycle_event ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY at DESC, rowid DESC LIMIT ?`)
+			.all(...params) as unknown as LifecycleEventRow[];
+	}
+
+	/** Not undone events recorded after `id` that involve one of the nodes. */
+	lifecycleEventsAfter(id: string, nodeIds: string[]): LifecycleEventRow[] {
+		if (!nodeIds.length) return [];
+		const ph = nodeIds.map(() => "?").join(",");
+		return this.db
+			.prepare(
+				`SELECT * FROM lifecycle_event WHERE undone_at IS NULL AND rowid > (SELECT rowid FROM lifecycle_event WHERE id = ?)
+				 AND (node_id IN (${ph}) OR other_id IN (${ph})) ORDER BY rowid DESC`,
+			)
+			.all(id, ...nodeIds, ...nodeIds) as unknown as LifecycleEventRow[];
+	}
+
+	markUndone(id: string): void {
+		this.db.prepare("UPDATE lifecycle_event SET undone_at = ? WHERE id = ?").run(now(), id);
+	}
+
+	moveItems(fromId: string, toId: string): string[] {
+		const ids = (this.db.prepare("SELECT id FROM item WHERE node_id = ?").all(fromId) as { id: string }[]).map((r) => r.id);
+		this.db.prepare("UPDATE item SET node_id = ? WHERE node_id = ?").run(toId, fromId);
+		return ids;
+	}
+
+	setItemsNode(ids: string[], nodeId: string): void {
+		const stmt = this.db.prepare("UPDATE item SET node_id = ? WHERE id = ?");
+		for (const id of ids) stmt.run(nodeId, id);
+	}
+
+	getMeta(key: string): string | undefined {
+		return (this.db.prepare("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | undefined)?.value;
+	}
+
+	setMeta(key: string, value: string): void {
+		this.db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(key, value);
 	}
 }
 

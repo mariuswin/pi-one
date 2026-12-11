@@ -27,11 +27,14 @@ export interface HubMapInput {
 	ready: ReadyTaskInfo[];
 	vaults: VaultRow[];
 	tasksNote?: string;
+	/** Recent changes of the automatic session management, one line each (newest first). */
+	changes?: string[];
 }
 
 /** The hub's system-prompt section: map of all active nodes (L0), focus, ready tasks, vaults. */
-export function buildHubMap({ graph, focus, ready, vaults, tasksNote }: HubMapInput): string {
+export function buildHubMap({ graph, focus, ready, vaults, tasksNote, changes = [] }: HubMapInput): string {
 	const tree = renderTree(graph, { focusId: focus?.id });
+	const archived = graph.listNodes({ status: "archived" }).filter((n) => !n.merged_into);
 	const out: string[] = [
 		"You are the hub of a graph of work sessions (nodes). Each node is its own pi session with its own context:",
 		"coding repos, planning, notes vaults, life areas. You see only this map, not the nodes' conversations.",
@@ -41,9 +44,14 @@ export function buildHubMap({ graph, focus, ready, vaults, tasksNote }: HubMapIn
 		"- work that fits no node: node_create first (with the project folder as cwd);",
 		"- substantial coding in a non-private node's folder: claude_code, briefed as the delegate-to-claude-code skill describes.",
 		"Never pass content of private nodes to a non-private node or to claude_code. Do not pretend to have done work inside a node.",
+		"Sessions are managed automatically: nodes are merged, split, compacted into a fresh session, set dormant or archived",
+		"without asking. Nothing is deleted. Mention recent changes when they matter to the user; graph_changes lists them,",
+		"graph_undo reverts one when the user asks, node_restore brings an archived node back.",
 		"",
 		"## Nodes",
 		...(tree.length ? tree : ["(no nodes yet)"]),
+		...(archived.length ? [`Archived: ${archived.slice(0, 40).map((n) => n.slug).join(", ")}${archived.length > 40 ? ` … (${archived.length - 40} more)` : ""}`] : []),
+		...(changes.length ? ["", "## Recent graph changes", ...changes.map((c) => `- ${c}`)] : []),
 		"",
 		`## Focus\n${focus ? `${focus.slug} (${focus.kind})` : "none (you, the hub, are answering)"}`,
 		"",
