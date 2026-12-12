@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type ModelClassName, type ModelsInfo, type NodeDetail } from "../api";
+import { EffortMenu } from "./EffortMenu";
 import { ModelSettings } from "./ModelSettings";
 
 const CLASSES: ModelClassName[] = ["strong", "medium", "cheap"];
@@ -53,20 +54,13 @@ export function ModelPicker({ node, hubModel }: { node?: NodeDetail; hubModel?: 
 				</span>
 			)}
 			{entry && info && (
-				<select
-					value={entry.thinking ?? ""}
-					aria-label="Effort"
+				<EffortMenu
+					value={entry.thinking}
+					levels={info.levels}
 					title={`Effort (thinking level) of the ${cls} class: applies to every ${cls === "private" ? "private node and the hub" : `node on ${cls}`}. Models without that level use the nearest one they have.`}
-					onFocus={load}
-					onChange={(e) => run(api.setEffort(cls, e.target.value || null).then((r) => r.note && setError(r.note)))}
-				>
-					<option value="">effort: default</option>
-					{info.levels.map((l) => (
-						<option key={l} value={l}>
-							effort: {l}
-						</option>
-					))}
-				</select>
+					onOpen={load}
+					onPick={(level) => run(api.setEffort(cls, level).then((r) => r.note && setError(r.note)))}
+				/>
 			)}
 			<button className="model-pick-open" title="Models: provider and model per class, and providers (keys only as references)" onClick={() => setSettings(true)}>
 				models…
