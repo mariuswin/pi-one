@@ -1,7 +1,7 @@
 # pi-one for VS Code / VSCodium
 
-The [pi-one](https://github.com/mariuswin/pi-one) chat (the hub and its nodes) in an editor panel,
-so the file explorer, global search and git of VS Code sit right next to it. It is the same chat
+The [pi-one](https://github.com/mariuswin/pi-one) chat (the hub and its nodes) and node graph in
+editor panels, so the file explorer, global search and git of VS Code sit right next to them. It is the same chat
 as the pi-one desktop GUI: messages, tool chips, Markdown with Mermaid diagrams and code, model
 class and effort, the hub's dialogs.
 
@@ -19,8 +19,9 @@ npm run vscode:package                         # → vscode/pi-one.vsix
 codium --install-extension vscode/pi-one.vsix  # or: code --install-extension vscode/pi-one.vsix
 ```
 
-`npm run vscode:build` alone builds without packaging: the webview bundle (`gui/src/webview.tsx` →
-`vscode/media/`) and the extension (`vscode/src/extension.ts` → `vscode/out/extension.cjs`).
+`npm run vscode:build` alone builds without packaging: the webview bundles (chat:
+`gui/src/webview.tsx` → `vscode/media/webview.js`, graph: `gui/src/graphview.tsx` →
+`vscode/media/graph.js`, sharing one stylesheet and the React/hubd-client chunk) and the extension (`vscode/src/extension.ts` → `vscode/out/extension.cjs`).
 
 ## Use
 
@@ -28,6 +29,12 @@ Command palette → **pi-one: Open chat**. That is all: the panel finds a runnin
 local server) through `~/.pi/hub/hubd.json`, and starts one when none runs ("Starting the hub…",
 the chat opens when it is up). It follows hubd when it starts later, restarts (new port and
 token) or stops, without reloading the window.
+
+**pi-one: Open Graph View** opens the node graph (the desktop GUI's Graph tab) in a second panel,
+live like the chat. Clicking a node opens it in the chat panel (opened beside the graph if it is
+not open yet); **Hub** goes back to the hub. Each panel has a button in its title bar for the other
+one, and both come back after a window reload. Other extensions and keybindings can open a node
+with the command `piOne.openNode` and a slug.
 
 What it starts, first match wins:
 

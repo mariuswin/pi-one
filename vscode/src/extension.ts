@@ -1,7 +1,9 @@
 /**
- * pi-one in VS Code: one webview panel with the pi-one chat (the hub and its nodes), built from
- * the same React code as the desktop GUI (gui/src/webview.tsx → media/). The page talks to hubd
- * directly; the extension only finds hubd, builds the page and opens files the chat points at.
+ * pi-one in VS Code: webview panels built from the same React code as the desktop GUI — the chat
+ * (the hub and its nodes; gui/src/webview.tsx → media/webview.js) and the node graph
+ * (gui/src/graphview.tsx → media/graph.js). The pages talk to hubd directly; the extension only
+ * finds (or starts) hubd, builds the pages, opens files they point at and carries a node click
+ * from the graph to the chat.
  */
 import { randomBytes } from "node:crypto";
 import { existsSync, type FSWatcher, statSync, unwatchFile, watch, watchFile } from "node:fs";
@@ -14,16 +16,30 @@ import { chatHtml, hubDir, missingHtml, pageIsStale, readHubdState, resolveChatP
 /** How long a started hubd may take to write hubd.json before the panel gives up. */
 const START_TIMEOUT_MS = 15_000;
 
-const VIEW = "piOne.chat";
+/** The panel kinds: webview type, title and entry script. */
+const KINDS = {
+	chat: { view: "piOne.chat", title: "pi-one", script: "webview.js" },
+	graph: { view: "piOne.graph", title: "pi-one: Graph", script: "graph.js" },
+} as const;
+type Kind = keyof typeof KINDS;
 /** Where 0.1–0.2 kept a hubd start link (with its token) from the removed Connect command. */
 const OLD_LINK_KEY = "piOne.startLink";
 
 /** "ready" and "connection" carry the hub address the page was built with. */
-type FromWebview = { type: "ready"; base?: string; token?: string } | { type: "retry" } | { type: "connection"; open: boolean; base?: string; token?: string } | { type: "openFile"; path: string; line?: number; diff?: boolean; cwd?: string | null };
+type FromWebview =
+	| { type: "ready"; base?: string; token?: string }
+	| { type: "retry" }
+	| { type: "connection"; open: boolean; base?: string; token?: string }
+	| { type: "openFile"; path: string; line?: number; diff?: boolean; cwd?: string | null }
+	| { type: "openNode"; slug: string | null };
 
-let panel: vscode.WebviewPanel | undefined;
-/** What the panel shows now, so a changed hubd.json re-renders only when the address changed. */
-let shown: string | undefined;
+/**
+ * The open panels. `shown`: what the panel shows now, so a changed hubd.json re-renders only when
+ * the address changed. `ready`: its page has loaded (and can take messages).
+ */
+const panels = new Map<Kind, { panel: vscode.WebviewPanel; shown?: string; ready: boolean }>();
+/** A node the chat should open once its page is ready (null: the hub). */
+let pendingNode: { slug: string | null } | undefined;
 
 /** The hub the extension started: in flight (`until` set) or failed (`error` set). */
 let start: { label: string; until?: number; error?: string; log: string; logFrom: number; timer?: ReturnType<typeof setInterval> } | undefined;
@@ -84,8 +100,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
 		void render(true);
 	};
 
+	/** Builds the page of every open panel (only those whose hub address changed, unless forced). */
 	const render = async (force = false) => {
-		if (!panel) return;
+		for (const kind of panels.keys()) renderOne(kind, force);
+	};
+
+	const renderOne = (kind: Kind, force = false) => {
+		const entry = panels.get(kind);
+		if (!entry) return;
 		const hub = readHubdState(dir());
 		if (hub && start) {
 			// The hub is up (ours or another): the start attempt is over.
@@ -94,8 +116,10 @@ export function activate(ctx: vscode.ExtensionContext): void {
 		}
 		if (!hub && !start) void autoStart();
 		const key = hub ? `${hub.base} ${hub.token}` : start?.until ? `starting ${start.label}` : `none ${start?.error ?? ""}`;
-		if (!force && key === shown) return;
-		shown = key;
+		if (!force && key === entry.shown) return;
+		entry.shown = key;
+		entry.ready = false;
+		const { panel } = entry;
 		const nonce = randomBytes(16).toString("base64");
 		const media = vscode.Uri.joinPath(ctx.extensionUri, "media");
 		if (!hub) {
@@ -104,18 +128,35 @@ export function activate(ctx: vscode.ExtensionContext): void {
 				: missingHtml({ nonce, hubDir: dir(), error: start?.error, log: start?.error ? logTail(start.log, start.logFrom) || undefined : undefined });
 			return;
 		}
-		if (!existsSync(join(media.fsPath, "webview.js"))) {
-			panel.webview.html = missingHtml({ nonce, hubDir: dir(), error: "The chat bundle is missing from this build (media/webview.js); run npm run vscode:build in the pi-one folder." });
+		const script = KINDS[kind].script;
+		if (!existsSync(join(media.fsPath, script))) {
+			panel.webview.html = missingHtml({ nonce, hubDir: dir(), error: `The page bundle is missing from this build (media/${script}); run npm run vscode:build in the pi-one folder.` });
 			return;
 		}
 		const w = panel.webview;
 		panel.webview.html = chatHtml({
 			hub,
 			nonce,
+			title: KINDS[kind].title,
 			cspSource: w.cspSource,
-			scriptUri: w.asWebviewUri(vscode.Uri.joinPath(media, "webview.js")).toString(),
+			scriptUri: w.asWebviewUri(vscode.Uri.joinPath(media, script)).toString(),
 			styleUri: w.asWebviewUri(vscode.Uri.joinPath(media, "webview.css")).toString(),
 		});
+	};
+
+	/** Opens a node (null: the hub) in the chat panel: creates or reveals it, and tells its page. */
+	const openNode = (slug: string | null, beside = false) => {
+		const chat = panels.get("chat");
+		if (chat?.ready) void chat.panel.webview.postMessage({ type: "openNode", slug });
+		else pendingNode = { slug };
+		if (chat) chat.panel.reveal(undefined, false);
+		else open("chat", beside ? vscode.ViewColumn.Beside : vscode.ViewColumn.One);
+	};
+
+	const open = (kind: Kind, column: vscode.ViewColumn = vscode.ViewColumn.One) => {
+		const entry = panels.get(kind);
+		if (entry) return entry.panel.reveal();
+		setup(kind, vscode.window.createWebviewPanel(KINDS[kind].view, KINDS[kind].title, column, { enableScripts: true, retainContextWhenHidden: true }));
 	};
 
 	const openFile = async (m: Extract<FromWebview, { type: "openFile" }>) => {
@@ -135,16 +176,16 @@ export function activate(ctx: vscode.ExtensionContext): void {
 	};
 
 	let recheck: ReturnType<typeof setTimeout> | undefined;
-	const setup = (p: vscode.WebviewPanel) => {
-		panel = p;
-		shown = undefined;
+	const setup = (kind: Kind, p: vscode.WebviewPanel) => {
+		const entry = { panel: p, shown: undefined as string | undefined, ready: false };
+		panels.set(kind, entry);
 		p.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(ctx.extensionUri, "media")] };
 		p.iconPath = vscode.Uri.joinPath(ctx.extensionUri, "icon.png");
 		p.onDidDispose(() => {
-			if (panel === p) panel = undefined;
+			if (panels.get(kind)?.panel === p) panels.delete(kind);
 		});
 		// Coming back to the panel re-checks the hub (it may have started or stopped meanwhile).
-		p.onDidChangeViewState(() => p.visible && void render());
+		p.onDidChangeViewState(() => p.visible && renderOne(kind));
 		p.webview.onDidReceiveMessage((m: FromWebview) => {
 			if (m.type === "retry") {
 				// Retry also tries the automatic start again after a failed one.
@@ -156,28 +197,38 @@ export function activate(ctx: vscode.ExtensionContext): void {
 			// with a dead pid), the page is rebuilt: with the new address, or "starting" and a new
 			// hubd. A short drop of the same hub needs nothing: the page reconnects by itself.
 			else if (m.type === "ready" || (m.type === "connection" && !m.open)) {
+				if (m.type === "ready") {
+					entry.ready = true;
+					// A node clicked in the graph before the chat page was up.
+					if (kind === "chat" && pendingNode) {
+						void p.webview.postMessage({ type: "openNode", slug: pendingNode.slug });
+						pendingNode = undefined;
+					}
+				}
 				const page = { base: m.base, token: m.token };
 				clearTimeout(recheck);
 				recheck = setTimeout(() => {
 					if (pageIsStale(page, readHubdState(dir()))) void render(true);
 				}, m.type === "ready" ? 0 : 500);
-			}
-			else if (m.type === "openFile" && typeof m.path === "string") void openFile(m);
+			} else if (m.type === "openFile" && typeof m.path === "string") void openFile(m);
+			else if (m.type === "openNode") openNode(typeof m.slug === "string" ? m.slug : null, kind !== "chat");
 		});
-		void render(true);
+		renderOne(kind, true);
 	};
 
 	ctx.subscriptions.push(
-		vscode.commands.registerCommand("piOne.openChat", () => {
-			if (panel) return panel.reveal();
-			setup(vscode.window.createWebviewPanel(VIEW, "pi-one", vscode.ViewColumn.One, { enableScripts: true, retainContextWhenHidden: true }));
-		}),
-		// After a window reload VS Code brings the panel back.
-		vscode.window.registerWebviewPanelSerializer(VIEW, {
-			async deserializeWebviewPanel(p: vscode.WebviewPanel) {
-				setup(p);
-			},
-		}),
+		vscode.commands.registerCommand("piOne.openChat", () => open("chat")),
+		vscode.commands.registerCommand("piOne.openGraph", () => open("graph")),
+		/** Opens a node by slug in the chat (no slug: the hub); for keybindings and other extensions. */
+		vscode.commands.registerCommand("piOne.openNode", (slug?: unknown) => openNode(typeof slug === "string" && slug ? slug : null)),
+		// After a window reload VS Code brings the panels back.
+		...(Object.keys(KINDS) as Kind[]).map((kind) =>
+			vscode.window.registerWebviewPanelSerializer(KINDS[kind].view, {
+				async deserializeWebviewPanel(p: vscode.WebviewPanel) {
+					setup(kind, p);
+				},
+			}),
+		),
 	);
 
 	// hubd appearing, restarting (new port and token) or stopping changes hubd.json: follow it. The
@@ -201,7 +252,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
 	watchDir();
 	// Last line of defence if file events are missed: compare hubd.json with the panel every 5 s
 	// (a small file read and a pid check; renders only when the address changed).
-	const sweep = setInterval(() => panel && void render(), 5000);
+	const sweep = setInterval(() => panels.size && void render(), 5000);
 	const state = () => join(dir(), "hubd.json");
 	let polled = state();
 	watchFile(polled, { interval: 3000 }, changed);
@@ -228,5 +279,5 @@ export function activate(ctx: vscode.ExtensionContext): void {
 }
 
 export function deactivate(): void {
-	panel = undefined;
+	panels.clear();
 }

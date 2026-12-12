@@ -98,8 +98,25 @@ export function GraphView({ graph, onOpen, visible: shown }: { graph: Graph; onO
 			if (b.length) b.toggleClass("dim");
 		}, 1000);
 		const offZoom = onZoom(() => c.style().update());
+		// The canvas changes size (window, split editor, side panel): fit the graph again.
+		let fitTimer: ReturnType<typeof setTimeout> | undefined;
+		const ro = new ResizeObserver(() => {
+			clearTimeout(fitTimer);
+			fitTimer = setTimeout(() => {
+				if (!box.current?.offsetWidth) return; // hidden
+				c.resize();
+				c.fit(undefined, 40);
+				if (c.zoom() > 1.2) {
+					c.zoom(1.2);
+					c.center();
+				}
+			}, 150);
+		});
+		ro.observe(box.current);
 		return () => {
 			clearInterval(breathe);
+			clearTimeout(fitTimer);
+			ro.disconnect();
 			offZoom();
 			c.destroy();
 		};

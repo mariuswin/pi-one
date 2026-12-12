@@ -486,8 +486,10 @@ Tauri window (gui/src-tauri) ──starts──▶ hubd (Node, hubd/) ──spaw
 - **Frontend** (`gui/`, React 19, Vite): Cytoscape for the graph, Milkdown Crepe for the
   Markdown editor (images through `/api/asset`, Mermaid previews, KaTeX), react-markdown for chat.
   `npm --prefix gui run dev` runs Vite against a running hubd (`HUBD_URL` = the start link it printed).
-- **VS Code extension** (`vscode/`): a webview panel with the chat only (`gui/src/webview.tsx`,
-  built by `gui/vite.webview.config.ts` into `vscode/media/`), around the same components. The
+- **VS Code extension** (`vscode/`): webview panels for the chat (`gui/src/webview.tsx`) and the
+  node graph (`gui/src/graphview.tsx`, GraphView; a node click goes through the extension to the
+  chat panel), built by `gui/vite.webview.config.ts` into `vscode/media/` with shared glue
+  (`gui/src/webview-host.tsx`), around the same components. The
   extension (`vscode/src/extension.ts`, bundled by esbuild) finds hubd through `hubd.json` (and
   starts one when none runs: `piOne.hubStartCommand`, `pi-one-hubd`, a checkout, `pi-one-gui`), passes base URL and token to the page (`configureApi`
   in `gui/src/api.ts`) and opens files the chat names (`gui/src/host.ts`: inline-code paths and

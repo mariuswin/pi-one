@@ -1,8 +1,8 @@
 {
   "name": "pi-one-vscode",
   "displayName": "pi-one",
-  "description": "The pi-one chat (hub and nodes) in a VS Code panel, next to your files, search and git.",
-  "version": "0.2.4",
+  "description": "The pi-one chat (hub and nodes) and node graph in VS Code panels, next to your files, search and git.",
+  "version": "0.2.5",
   "publisher": "pi-one",
   "license": "MIT",
   "icon": "icon.png",
@@ -19,16 +19,49 @@
   ],
   "main": "./out/extension.cjs",
   "activationEvents": [
-    "onWebviewPanel:piOne.chat"
+    "onWebviewPanel:piOne.chat",
+    "onWebviewPanel:piOne.graph"
   ],
   "contributes": {
     "commands": [
       {
         "command": "piOne.openChat",
         "title": "Open chat",
+        "category": "pi-one",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "piOne.openGraph",
+        "title": "Open Graph View",
+        "category": "pi-one",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "piOne.openNode",
+        "title": "Open node in chat",
         "category": "pi-one"
       }
     ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "piOne.openNode",
+          "when": "false"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "piOne.openGraph",
+          "when": "activeWebviewPanelId == 'piOne.chat'",
+          "group": "navigation"
+        },
+        {
+          "command": "piOne.openChat",
+          "when": "activeWebviewPanelId == 'piOne.graph'",
+          "group": "navigation"
+        }
+      ]
+    },
     "configuration": {
       "title": "pi-one",
       "properties": {

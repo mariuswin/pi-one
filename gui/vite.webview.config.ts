@@ -1,9 +1,10 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-// Bundle for the VS Code extension's webview (see ../vscode): one entry script and one stylesheet
-// with fixed names, which the extension links with webview URIs; lazy chunks (mermaid diagrams,
-// code languages) load relative to the entry.
+// Bundles for the VS Code extension's webviews (see ../vscode): an entry script per panel (chat:
+// webview.js, graph: graph.js) and one shared stylesheet, with fixed names the extension links
+// with webview URIs. Code both use (React, the hubd client) lands in a shared chunk; lazy chunks
+// (mermaid diagrams, code languages) load relative to the entry.
 export default defineConfig({
 	plugins: [react()],
 	base: "./",
@@ -13,9 +14,9 @@ export default defineConfig({
 		chunkSizeWarningLimit: 4000,
 		cssCodeSplit: false,
 		rollupOptions: {
-			input: "src/webview.tsx",
+			input: { webview: "src/webview.tsx", graph: "src/graphview.tsx" },
 			output: {
-				entryFileNames: "webview.js",
+				entryFileNames: "[name].js",
 				chunkFileNames: "chunks/[name]-[hash].js",
 				assetFileNames: (a) => (a.names?.some((n) => n.endsWith(".css")) ? "webview.css" : "assets/[name]-[hash][extname]"),
 			},

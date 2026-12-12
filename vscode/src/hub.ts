@@ -128,7 +128,8 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").repl
  * scripts only from the extension (entry by nonce, lazy chunks by source) and network only to
  * that hubd.
  */
-export function chatHtml(o: { hub: HubAddress; cspSource: string; scriptUri: string; styleUri: string; nonce: string }): string {
+/** The page of a panel (chat or graph): its entry script, the shared stylesheet and hubd's address in #root. */
+export function chatHtml(o: { hub: HubAddress; cspSource: string; scriptUri: string; styleUri: string; nonce: string; title?: string }): string {
 	const ws = o.hub.base.replace(/^http/, "ws");
 	const csp = [
 		"default-src 'none'",
@@ -145,7 +146,7 @@ export function chatHtml(o: { hub: HubAddress; cspSource: string; scriptUri: str
 <meta http-equiv="Content-Security-Policy" content="${esc(csp)}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="${esc(o.styleUri)}">
-<title>pi-one</title>
+<title>${esc(o.title ?? "pi-one")}</title>
 </head>
 <body>
 <div id="root" data-hub="${esc(o.hub.base)}" data-token="${esc(o.hub.token)}"></div>

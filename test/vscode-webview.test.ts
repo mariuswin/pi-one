@@ -164,6 +164,25 @@ describe("vscode extension helpers", () => {
 		expect(html).toContain("script-src https://file+.vscode-resource.vscode-cdn.net 'nonce-N0'");
 		expect(html).toContain('data-token="a&quot;b"');
 		expect(html).not.toContain("unsafe-eval");
+		expect(html).toContain("<title>pi-one</title>");
+		const graph = chatHtml({ hub: { base: "http://127.0.0.1:5", token: "t" }, cspSource: "c", scriptUri: "https://r/graph.js", styleUri: "https://r/webview.css", nonce: "N1", title: "pi-one: <Graph>" });
+		expect(graph).toContain('src="https://r/graph.js"');
+		expect(graph).toContain("<title>pi-one: &lt;Graph&gt;</title>");
+	});
+
+	it("declares every command the extension registers, the graph panel and an entry per panel", () => {
+		const manifest = JSON.parse(readFileSync(join(import.meta.dirname, "../vscode/package.json"), "utf8"));
+		const src = readFileSync(join(import.meta.dirname, "../vscode/src/extension.ts"), "utf8");
+		const registered = [...src.matchAll(/registerCommand\("([^"]+)"/g)].map((m) => m[1]).sort();
+		expect(registered).toEqual(["piOne.openChat", "piOne.openGraph", "piOne.openNode"]);
+		expect(manifest.contributes.commands.map((c: { command: string }) => c.command).sort()).toEqual(registered);
+		expect(manifest.contributes.commands.find((c: { command: string }) => c.command === "piOne.openGraph")).toMatchObject({ title: "Open Graph View", category: "pi-one" });
+		expect(manifest.activationEvents).toEqual(expect.arrayContaining(["onWebviewPanel:piOne.chat", "onWebviewPanel:piOne.graph"]));
+		// the webview bundle has one entry per panel kind, named as the extension links them
+		const vite = readFileSync(join(import.meta.dirname, "../gui/vite.webview.config.ts"), "utf8");
+		expect(vite).toContain('input: { webview: "src/webview.tsx", graph: "src/graphview.tsx" }');
+		expect(src).toContain('script: "webview.js"');
+		expect(src).toContain('script: "graph.js"');
 	});
 });
 

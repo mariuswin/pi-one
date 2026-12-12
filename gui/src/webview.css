@@ -45,3 +45,8 @@ body {
 .md a.path-link:hover {
 	color: var(--accent);
 }
+/* graph panel */
+.wv-title {
+	font-weight: 600;
+	padding: 0 0.2857rem;
+}
