@@ -1681,10 +1681,32 @@ button.link:hover:not(:disabled) {
 	white-space: pre-wrap;
 	line-height: 1.6;
 }
+/* the model name: a quiet button that opens the Models dialog at its class */
 .composer-model {
-	font-size: 0.7857rem;
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 18rem;
+	height: 1.8571rem;
+	padding: 0 0.5714rem;
+	border: 1px solid transparent;
+	border-radius: 999px;
+	background: transparent;
 	color: var(--muted);
-	padding-left: 0.2857rem;
+	font-size: 0.8571rem;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	transition: background-color 0.12s, color 0.12s, border-color 0.12s;
+}
+.composer-model:hover:not(:disabled) {
+	border-color: transparent;
+	background: var(--bg3);
+	color: var(--fg);
+}
+.composer-model:focus-visible {
+	outline: none;
+	color: var(--fg);
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 /* model class and effort: quiet selects in the composer row, like the session picker */
 .model-pick {
@@ -1799,11 +1821,6 @@ button.link:hover:not(:disabled) {
 }
 .effort-menu .effort-item.selected .effort-check {
 	color: var(--fg);
-}
-.model-pick-open {
-	font-size: 0.7857rem;
-	padding: 0.1429rem 0.2857rem;
-	white-space: nowrap;
 }
 .model-pick-error {
 	font-size: 0.7857rem;
@@ -1999,6 +2016,11 @@ button.link:hover:not(:disabled) {
 	padding: 0.4286rem 0.5714rem;
 	border-radius: 6px;
 	background: var(--bg3);
+	border: 1px solid transparent;
+}
+/* the class of the composer the dialog was opened from */
+.ms-class.current {
+	border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 .ms-class select {
 	min-width: 0;

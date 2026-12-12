@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type CatalogInfo, type CatalogProvider, type ModelClassName } from "../api";
 
 const CLASSES: (ModelClassName | "private")[] = ["strong", "medium", "cheap", "private"];
@@ -14,9 +14,10 @@ const CLASS_HINT: Record<string, string> = {
  * Models dialog: which provider and model each class runs on, and pi's providers (~/.pi/agent/
  * models.json). Every save is written atomically with a timestamped backup by hubd. API keys are
  * only ever references (a !command for the secret manager, or $ENV); the key itself is never
- * entered or shown here.
+ * entered or shown here. `focusClass` (the class of the composer it was opened from) is marked
+ * and gets the focus.
  */
-export function ModelSettings({ onClose }: { onClose: () => void }) {
+export function ModelSettings({ onClose, focusClass }: { onClose: () => void; focusClass?: ModelClassName | "private" }) {
 	const [info, setInfo] = useState<CatalogInfo>();
 	const [error, setError] = useState<string>();
 	const [note, setNote] = useState<string>();
@@ -60,7 +61,7 @@ export function ModelSettings({ onClose }: { onClose: () => void }) {
 								<p className="muted small">Each node runs on a class; private nodes and the hub always run on private. A change applies from the next turn.</p>
 								<div className="ms-classes">
 									{CLASSES.map((c) => (
-										<ClassRow key={c} cls={c} info={info} onSaved={(r) => saved(r, `${c} → ${r.classes[c]?.provider}/${r.classes[c]?.model}.`)} onError={setError} />
+										<ClassRow key={c} cls={c} info={info} focus={c === focusClass} onSaved={(r) => saved(r, `${c} → ${r.classes[c]?.provider}/${r.classes[c]?.model}.`)} onError={setError} />
 									))}
 								</div>
 							</section>
@@ -120,11 +121,19 @@ function keyLabel(p: CatalogProvider): string {
 	}
 }
 
-function ClassRow({ cls, info, onSaved, onError }: { cls: ModelClassName | "private"; info: CatalogInfo; onSaved: (r: CatalogInfo & { backup: string | null; note?: string }) => void; onError: (e: string) => void }) {
+function ClassRow({ cls, info, focus, onSaved, onError }: { cls: ModelClassName | "private"; info: CatalogInfo; focus?: boolean; onSaved: (r: CatalogInfo & { backup: string | null; note?: string }) => void; onError: (e: string) => void }) {
 	const cur = info.classes[cls];
 	const [provider, setProvider] = useState(cur?.provider ?? "");
 	useEffect(() => setProvider(cur?.provider ?? ""), [cur?.provider]);
 	const [busy, setBusy] = useState(false);
+	const row = useRef<HTMLDivElement>(null);
+	// Opened from a composer's model name: start at that class, on its model (or provider if none).
+	useEffect(() => {
+		if (!focus || !row.current) return;
+		row.current.scrollIntoView({ block: "nearest" });
+		const selects = row.current.querySelectorAll<HTMLSelectElement>("select");
+		(selects[1] && !selects[1].disabled ? selects[1] : selects[0])?.focus();
+	}, [focus]);
 	const prov = info.providers.find((p) => p.name === provider);
 	const outside = info.outside.includes(cls);
 	// The class's current model is listed only while its provider is selected.
@@ -138,7 +147,7 @@ function ClassRow({ cls, info, onSaved, onError }: { cls: ModelClassName | "priv
 			.finally(() => setBusy(false));
 	};
 	return (
-		<div className="ms-class">
+		<div ref={row} className={focus ? "ms-class current" : "ms-class"} aria-current={focus || undefined}>
 			<div>
 				<div className="ms-name">{cls}</div>
 				<div className="muted small">{CLASS_HINT[cls]}</div>
