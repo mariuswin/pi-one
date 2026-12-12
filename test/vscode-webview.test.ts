@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +8,8 @@ import { GraphStore } from "../core/graph/store.ts";
 import { api, configureApi, socketUrl } from "../gui/src/api.ts";
 import { parsePathRef } from "../gui/src/host.ts";
 import { createHubd, isWebviewOrigin } from "../hubd/server.ts";
-import { chatHtml, parseStartLink, readHubdState, resolveChatPath } from "../vscode/src/hub.ts";
+import { cleanEnv, logTail, spawnFirst } from "../vscode/src/autostart.ts";
+import { chatHtml, missingHtml, parseStartLink, readHubdState, resolveChatPath, startCandidates } from "../vscode/src/hub.ts";
 import { tempLayout } from "./helpers.ts";
 
 const WV = "vscode-webview://1abc2def3ghi";
@@ -154,5 +155,74 @@ describe("vscode extension helpers", () => {
 		expect(html).toContain("script-src https://file+.vscode-resource.vscode-cdn.net 'nonce-N0'");
 		expect(html).toContain('data-token="a&quot;b"');
 		expect(html).not.toContain("unsafe-eval");
+	});
+});
+
+describe("vscode extension: starting hubd", () => {
+	function bin(dir: string, name: string, script = "#!/bin/sh\nexit 0\n") {
+		mkdirSync(dir, { recursive: true });
+		const p = join(dir, name);
+		writeFileSync(p, script);
+		chmodSync(p, 0o755);
+		return p;
+	}
+
+	it("picks the setting, then pi-one-hubd, then a checkout with node, then the desktop window", () => {
+		const l = tempLayout();
+		const pathDir = join(l.root, "bin");
+		const none = startCandidates({ env: { PATH: pathDir } });
+		expect(none).toEqual([]);
+		const gui = bin(pathDir, "pi-one-gui");
+		const node = bin(pathDir, "node");
+		const checkout = join(l.work, "pi-one");
+		mkdirSync(join(checkout, "hubd"), { recursive: true });
+		mkdirSync(join(checkout, "node_modules"));
+		writeFileSync(join(checkout, "hubd", "main.ts"), "");
+		expect(startCandidates({ folders: [l.work, checkout], env: { PATH: pathDir } }).map((c) => c.argv)).toEqual([
+			[node, "--experimental-transform-types", "--no-warnings", join(checkout, "hubd", "main.ts")],
+			[gui],
+		]);
+		const hubd = bin(pathDir, "pi-one-hubd");
+		const all = startCandidates({ setting: "my-hubd --x", folders: [checkout], env: { PATH: pathDir } });
+		expect(all.map((c) => c.label)).toEqual(["piOne.hubStartCommand", "pi-one-hubd", `node ${join(checkout, "hubd", "main.ts")}`, "pi-one-gui (desktop window)"]);
+		expect(all[0]).toMatchObject({ argv: ["my-hubd --x"], shell: true });
+		expect(all[1]!.argv).toEqual([hubd]);
+		expect(startCandidates({ setting: ["a", "b"], env: { PATH: "" } })).toEqual([{ argv: ["a", "b"], label: "piOne.hubStartCommand" }]);
+		// PI_ONE_DIR counts as a checkout too; an empty setting is ignored
+		expect(startCandidates({ setting: " ", env: { PATH: pathDir, PI_ONE_DIR: checkout } }).map((c) => c.label)[1]).toMatch(/^node /);
+	});
+
+	it("falls through to the next command when one cannot run, starts it detached and logs its output", async () => {
+		const l = tempLayout();
+		const marker = join(l.root, "started");
+		const ok = bin(join(l.root, "bin"), "fake-hubd", `#!/bin/sh\necho hello from fake hubd\necho "$1" > ${marker}\n`);
+		const log = join(l.root, "start.log");
+		const r = await spawnFirst([{ argv: [join(l.root, "missing-binary")], label: "missing" }, { argv: [ok, "arg1"], label: "fake" }], { log });
+		expect(r.errors).toHaveLength(1);
+		expect(r.errors[0]).toMatch(/^missing: .*ENOENT/);
+		expect(r.started?.cmd.label).toBe("fake");
+		await new Promise((res) => r.started!.child.once("exit", res));
+		expect(readFileSync(marker, "utf8").trim()).toBe("arg1");
+		expect(logTail(log)).toBe("hello from fake hubd");
+		expect(logTail(log, readFileSync(log).length)).toBe("");
+		const none = await spawnFirst([{ argv: [join(l.root, "nope")], label: "nope" }], { log });
+		expect(none.started).toBeUndefined();
+		expect(existsSync(log)).toBe(true);
+	});
+
+	it("does not hand VS Code's own variables to hubd", () => {
+		expect(cleanEnv({ PATH: "/bin", HOME: "/h", PI_HUB_DIR: "/x", ELECTRON_RUN_AS_NODE: "1", VSCODE_PID: "5", VSCODE_IPC_HOOK: "s" })).toEqual({ PATH: "/bin", HOME: "/h", PI_HUB_DIR: "/x" });
+	});
+
+	it("shows 'starting' while the hub comes up and the instructions after a failed start", () => {
+		const starting = missingHtml({ nonce: "n", hubDir: "/h", starting: "pi-one-hubd" });
+		expect(starting).toContain("starting the hub");
+		expect(starting).toContain("pi-one-hubd");
+		expect(starting).not.toContain('id="retry"');
+		const failed = missingHtml({ nonce: "n", hubDir: "/h", error: "no hub within 15 s", log: "boom" });
+		expect(failed).toContain("no hub within 15 s");
+		expect(failed).toContain("boom");
+		expect(failed).toContain('id="retry"');
+		expect(failed).toContain("/h/hubd.json");
 	});
 });

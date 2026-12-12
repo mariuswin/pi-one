@@ -1,9 +1,9 @@
 /**
  * Finding hubd and building the webview page. No `vscode` import here, so the tests can load it.
  */
-import { readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 
 export interface HubAddress {
 	/** http://127.0.0.1:PORT */
@@ -52,6 +52,61 @@ export function readHubdState(dir: string): HubAddress | undefined {
 	}
 }
 
+/** An executable on PATH (like `which`). */
+export function which(bin: string, path = process.env.PATH ?? ""): string | undefined {
+	for (const dir of path.split(delimiter)) {
+		if (!dir) continue;
+		const p = join(dir, bin);
+		try {
+			accessSync(p, constants.X_OK);
+			return p;
+		} catch {
+			// not here
+		}
+	}
+	return undefined;
+}
+
+/** How to start hubd: an argv (no shell) or one shell command line. */
+export interface StartCommand {
+	argv: string[];
+	shell?: boolean;
+	/** For messages: where this choice came from. */
+	label: string;
+}
+
+/**
+ * What to run when no hubd is found, best first:
+ * 1. the `piOne.hubStartCommand` setting (a shell command line, or an argv array);
+ * 2. `pi-one-hubd` on PATH (the Nix package's headless hubd);
+ * 3. a pi-one checkout (PI_ONE_DIR, or an open workspace folder that is one) with `node` on PATH;
+ * 4. `pi-one-gui` on PATH: the desktop window, which starts hubd and keeps it while it is open.
+ * hubd started this way keeps running after VS Code closes (only the window variant ties it to
+ * its window); a second start finds the running one through its lock and exits.
+ */
+export function startCandidates(o: { setting?: unknown; folders?: string[]; env?: NodeJS.ProcessEnv }): StartCommand[] {
+	const env = o.env ?? process.env;
+	const out: StartCommand[] = [];
+	const s = o.setting;
+	if (typeof s === "string" && s.trim()) out.push({ argv: [s.trim()], shell: true, label: "piOne.hubStartCommand" });
+	else if (Array.isArray(s) && s.length && s.every((x) => typeof x === "string" && x)) out.push({ argv: s as string[], label: "piOne.hubStartCommand" });
+	const hubd = which("pi-one-hubd", env.PATH);
+	if (hubd) out.push({ argv: [hubd], label: "pi-one-hubd" });
+	const node = which("node", env.PATH);
+	if (node) {
+		for (const dir of [env.PI_ONE_DIR, ...(o.folders ?? [])]) {
+			const main = dir && join(dir, "hubd", "main.ts");
+			if (main && existsSync(main) && existsSync(join(dir, "node_modules"))) {
+				out.push({ argv: [node, "--experimental-transform-types", "--no-warnings", main], label: `node ${main}` });
+				break;
+			}
+		}
+	}
+	const gui = which("pi-one-gui", env.PATH);
+	if (gui) out.push({ argv: [gui], label: "pi-one-gui (desktop window)" });
+	return out;
+}
+
 /** A path from the chat → absolute path (~ → home; relative → the node folder, else the workspace). */
 export function resolveChatPath(p: string, cwd: string | null | undefined, workspace: string | undefined): string {
 	const path = p.replace(/^file:\/\//, "");
@@ -93,9 +148,21 @@ export function chatHtml(o: { hub: HubAddress; cspSource: string; scriptUri: str
 </html>`;
 }
 
-/** Shown when no hubd is found: how to start one, and two buttons. */
-export function missingHtml(o: { nonce: string; hubDir: string; error?: string }): string {
+/**
+ * Shown while there is no hub: "starting the hub…" (with what was started), or how to start one,
+ * with Retry and Connect… buttons.
+ */
+export function missingHtml(o: { nonce: string; hubDir: string; error?: string; starting?: string; log?: string }): string {
 	const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${o.nonce}'`;
+	const body = o.starting
+		? `<h2>pi-one: starting the hub…</h2>
+<p>No running hubd was found, so the extension started one: <code>${esc(o.starting)}</code>. The chat opens as soon as it is ready.</p>`
+		: `<h2>pi-one: no hub found</h2>
+${o.error ? `<p class="err">${esc(o.error)}</p>` : ""}
+${o.log ? `<p>Output of the start attempt: <code>${esc(o.log)}</code></p>` : ""}
+<p>Set <code>piOne.hubStartCommand</code> to the command that starts hubd, or start it yourself: the desktop app (<code>pi-one-gui</code>), or <code>npm run hubd</code> in the pi-one folder. The chat finds a running hubd through <code>${esc(join(o.hubDir, "hubd.json"))}</code> on its own.</p>
+<p>Or paste hubd's start link (<code>http://127.0.0.1:PORT/?token=…</code>) with <em>Connect…</em>.</p>
+<p><button id="retry">Retry</button><button id="connect">Connect…</button></p>`;
 	return `<!doctype html>
 <html lang="en">
 <head>
@@ -109,15 +176,13 @@ button { background: var(--vscode-button-background); color: var(--vscode-button
 </style>
 </head>
 <body>
-<h2>pi-one: no hub found</h2>
-${o.error ? `<p class="err">${esc(o.error)}</p>` : ""}
-<p>Start pi-one's hubd first: the desktop app (<code>pi-one-gui</code>), or <code>npm run hubd</code> in the pi-one folder. The chat finds it through <code>${esc(join(o.hubDir, "hubd.json"))}</code>.</p>
-<p>Or paste hubd's start link (<code>http://127.0.0.1:PORT/?token=…</code>) with <em>Connect…</em>.</p>
-<p><button id="retry">Retry</button><button id="connect">Connect…</button></p>
+${body}
 <script nonce="${o.nonce}">
 const vscode = acquireVsCodeApi();
-document.getElementById("retry").onclick = () => vscode.postMessage({ type: "retry" });
-document.getElementById("connect").onclick = () => vscode.postMessage({ type: "connect" });
+for (const [id, type] of [["retry", "retry"], ["connect", "connect"]]) {
+	const b = document.getElementById(id);
+	if (b) b.onclick = () => vscode.postMessage({ type });
+}
 </script>
 </body>
 </html>`;

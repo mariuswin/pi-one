@@ -24,14 +24,29 @@ codium --install-extension vscode/pi-one.vsix  # or: code --install-extension vs
 
 ## Use
 
-1. Start hubd: the pi-one desktop app, or `npm run hubd` in the checkout. It writes its address
-   to `~/.pi/hub/hubd.json` (only readable by you).
-2. In VS Code: command palette → **pi-one: Open chat**.
+Command palette → **pi-one: Open chat**. That is all: the panel finds a running hubd (pi-one's
+local server) through `~/.pi/hub/hubd.json`, and starts one when none runs ("Starting the hub…",
+the chat opens when it is up). It follows hubd when it starts later, restarts (new port and
+token) or stops, without reloading the window.
 
-The panel finds hubd through `hubd.json` and follows it when hubd restarts (new port and token).
-If it is somewhere else, set `piOne.hubDir`, or run **pi-one: Connect to hub…** and paste the
-start link hubd prints (`HUBD_READY http://127.0.0.1:PORT/?token=…`); it is kept in VS Code's
-secret storage. Connect with an empty link to go back to finding it automatically.
+What it starts, first match wins:
+
+1. `piOne.hubStartCommand`, if set: a shell command line, or an argument list (no shell).
+2. `pi-one-hubd` on PATH: hubd without a window, from the Nix package (`nix build .#pi-one-gui`
+   or the system package; newer than 0.1.0's first build).
+3. A pi-one checkout, `PI_ONE_DIR` or an open workspace folder (with `node_modules`), run with
+   `node` from PATH.
+4. `pi-one-gui` on PATH: the desktop window, which starts hubd and keeps it while it is open.
+
+A hubd started from 1–3 runs in the background and keeps running after VS Code closes (to stop it, end the
+process whose `pid` is in `~/.pi/hub/hubd.json`). Its output goes
+to `$TMPDIR/pi-one-vscode-hubd.log`. If nothing comes up within 15 s the panel says why, with
+**Retry** and **Connect…**. `piOne.autoStart: false` turns starting off.
+
+Elsewhere: set `piOne.hubDir` (the started hubd gets it as `PI_HUB_DIR`), or run **pi-one:
+Connect to hub…** and paste the start link hubd prints (`HUBD_READY http://127.0.0.1:PORT/?token=…`);
+it is kept in VS Code's secret storage. Connect with an empty link to go back to finding (and
+starting) it automatically.
 
 - The selector at the top switches between the hub and a node; the hub opening a node switches
   too.

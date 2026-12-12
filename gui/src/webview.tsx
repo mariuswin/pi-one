@@ -18,7 +18,7 @@ import { initZoom } from "./zoom";
 /** The VS Code webview API (acquireVsCodeApi may be called once per page). */
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): unknown; setState(s: unknown): void };
 
-export type HostMessage = { type: "openFile"; path: string; line?: number; diff?: boolean; cwd?: string | null } | { type: "ready" };
+export type HostMessage = { type: "openFile"; path: string; line?: number; diff?: boolean; cwd?: string | null } | { type: "ready" } | { type: "connection"; open: boolean };
 
 const vscode = typeof acquireVsCodeApi === "function" ? acquireVsCodeApi() : undefined;
 const root = document.getElementById("root")!;
@@ -48,6 +48,8 @@ function WebviewApp() {
 			if (m.type === "graph") loadGraph();
 			if (m.type === "connection") {
 				setOnline(m.open);
+				// Lets the extension check whether hubd is gone (and start a new one).
+				vscode?.postMessage({ type: "connection", open: m.open } satisfies HostMessage);
 				if (m.open) {
 					loadGraph();
 					loadState();

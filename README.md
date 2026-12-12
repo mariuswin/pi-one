@@ -111,8 +111,8 @@ npm run vscode:package                       # → vscode/pi-one.vsix (with Nix:
 codium --install-extension vscode/pi-one.vsix   # or: code --install-extension …
 ```
 
-Start hubd as above (the app, or `npm run hubd`), then run **pi-one: Open chat** from the command
-palette. Details: [vscode/README.md](vscode/README.md).
+Then run **pi-one: Open chat** from the command palette. It uses a running hubd or starts one
+(`pi-one-hubd`, a checkout, or the desktop app). Details: [vscode/README.md](vscode/README.md).
 
 ## Security
 
