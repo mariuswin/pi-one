@@ -38,15 +38,14 @@ What it starts, first match wins:
    `node` from PATH.
 4. `pi-one-gui` on PATH: the desktop window, which starts hubd and keeps it while it is open.
 
-A hubd started from 1–3 runs in the background and keeps running after VS Code closes (to stop it, end the
-process whose `pid` is in `~/.pi/hub/hubd.json`). Its output goes
-to `$TMPDIR/pi-one-vscode-hubd.log`. If nothing comes up within 15 s the panel says why, with
-**Retry** and **Connect…**. `piOne.autoStart: false` turns starting off.
+A hubd started from 1–3 runs in the background and keeps running after VS Code closes (to stop
+it, end the process whose `pid` is in `~/.pi/hub/hubd.json`). Its output goes to
+`$TMPDIR/pi-one-vscode-hubd.log`. If nothing comes up within 15 s the panel says why, with a
+**Retry** button (fix the cause, e.g. set `piOne.hubStartCommand`, then retry).
+`piOne.autoStart: false` turns starting off; the panel then waits for a hubd you start yourself.
 
-Elsewhere: set `piOne.hubDir` (the started hubd gets it as `PI_HUB_DIR`), or run **pi-one:
-Connect to hub…** and paste the start link hubd prints (`HUBD_READY http://127.0.0.1:PORT/?token=…`);
-it is kept in VS Code's secret storage. Connect with an empty link to go back to finding (and
-starting) it automatically.
+This is the only way the panel connects: there is no manual "connect" step. A hub folder other
+than `~/.pi/hub` goes into `piOne.hubDir` (a hubd the extension starts gets it as `PI_HUB_DIR`).
 
 - The selector at the top switches between the hub and a node; the hub opening a node switches
   too.

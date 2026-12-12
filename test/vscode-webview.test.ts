@@ -144,13 +144,13 @@ describe("vscode extension helpers", () => {
 	it("finds a running hubd through hubd.json and ignores a dead one", () => {
 		const l = tempLayout();
 		writeFileSync(join(l.hub, "hubd.json"), JSON.stringify({ pid: process.pid, port: 5, url: "http://127.0.0.1:5/?token=tt" }));
-		expect(readHubdState(l.hub)).toEqual({ base: "http://127.0.0.1:5", token: "tt", source: "hubd.json" });
+		expect(readHubdState(l.hub)).toEqual({ base: "http://127.0.0.1:5", token: "tt" });
 		writeFileSync(join(l.hub, "hubd.json"), JSON.stringify({ pid: 2 ** 22 + 1, port: 5, url: "http://127.0.0.1:5/?token=tt" }));
 		expect(readHubdState(l.hub)).toBeUndefined();
 	});
 
 	it("builds a page whose CSP allows only the extension's scripts and that hubd", () => {
-		const html = chatHtml({ hub: { base: "http://127.0.0.1:5", token: 'a"b', source: "link" }, cspSource: "https://file+.vscode-resource.vscode-cdn.net", scriptUri: "https://r/webview.js", styleUri: "https://r/webview.css", nonce: "N0" });
+		const html = chatHtml({ hub: { base: "http://127.0.0.1:5", token: 'a"b' }, cspSource: "https://file+.vscode-resource.vscode-cdn.net", scriptUri: "https://r/webview.js", styleUri: "https://r/webview.css", nonce: "N0" });
 		expect(html).toContain("connect-src http://127.0.0.1:5 ws://127.0.0.1:5");
 		expect(html).toContain("script-src https://file+.vscode-resource.vscode-cdn.net 'nonce-N0'");
 		expect(html).toContain('data-token="a&quot;b"');
@@ -223,6 +223,7 @@ describe("vscode extension: starting hubd", () => {
 		expect(failed).toContain("no hub within 15 s");
 		expect(failed).toContain("boom");
 		expect(failed).toContain('id="retry"');
+		expect(failed).not.toContain("Connect");
 		expect(failed).toContain("/h/hubd.json");
 	});
 });

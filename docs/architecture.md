@@ -479,8 +479,8 @@ Tauri window (gui/src-tauri) ──starts──▶ hubd (Node, hubd/) ──spaw
   `npm --prefix gui run dev` runs Vite against a running hubd (`HUBD_URL` = the start link it printed).
 - **VS Code extension** (`vscode/`): a webview panel with the chat only (`gui/src/webview.tsx`,
   built by `gui/vite.webview.config.ts` into `vscode/media/`), around the same components. The
-  extension (`vscode/src/extension.ts`, bundled by esbuild) finds hubd through `hubd.json` (or a
-  start link in VS Code's secret storage), passes base URL and token to the page (`configureApi`
+  extension (`vscode/src/extension.ts`, bundled by esbuild) finds hubd through `hubd.json` (and
+  starts one when none runs: `piOne.hubStartCommand`, `pi-one-hubd`, a checkout, `pi-one-gui`), passes base URL and token to the page (`configureApi`
   in `gui/src/api.ts`) and opens files the chat names (`gui/src/host.ts`: inline-code paths and
   links; Alt = git diff). `npm run vscode:package` builds `vscode/pi-one.vsix`.
 

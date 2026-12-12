@@ -9,12 +9,10 @@ export interface HubAddress {
 	/** http://127.0.0.1:PORT */
 	base: string;
 	token: string;
-	/** Where it came from, for messages. */
-	source: "link" | "hubd.json";
 }
 
 /** hubd's start link (http://127.0.0.1:PORT/?token=…) → base URL and token; only loopback hosts. */
-export function parseStartLink(link: string): Omit<HubAddress, "source"> | undefined {
+export function parseStartLink(link: string): HubAddress | undefined {
 	let u: URL;
 	try {
 		u = new URL(link.trim());
@@ -45,8 +43,7 @@ export function readHubdState(dir: string): HubAddress | undefined {
 	try {
 		const s = JSON.parse(readFileSync(join(dir, "hubd.json"), "utf8")) as { pid?: number; url?: string };
 		if (typeof s.pid !== "number" || typeof s.url !== "string" || !alive(s.pid)) return undefined;
-		const a = parseStartLink(s.url);
-		return a && { ...a, source: "hubd.json" };
+		return parseStartLink(s.url);
 	} catch {
 		return undefined;
 	}
@@ -150,7 +147,7 @@ export function chatHtml(o: { hub: HubAddress; cspSource: string; scriptUri: str
 
 /**
  * Shown while there is no hub: "starting the hub…" (with what was started), or how to start one,
- * with Retry and Connect… buttons.
+ * with a Retry button.
  */
 export function missingHtml(o: { nonce: string; hubDir: string; error?: string; starting?: string; log?: string }): string {
 	const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${o.nonce}'`;
@@ -161,8 +158,7 @@ export function missingHtml(o: { nonce: string; hubDir: string; error?: string; 
 ${o.error ? `<p class="err">${esc(o.error)}</p>` : ""}
 ${o.log ? `<p>Output of the start attempt: <code>${esc(o.log)}</code></p>` : ""}
 <p>Set <code>piOne.hubStartCommand</code> to the command that starts hubd, or start it yourself: the desktop app (<code>pi-one-gui</code>), or <code>npm run hubd</code> in the pi-one folder. The chat finds a running hubd through <code>${esc(join(o.hubDir, "hubd.json"))}</code> on its own.</p>
-<p>Or paste hubd's start link (<code>http://127.0.0.1:PORT/?token=…</code>) with <em>Connect…</em>.</p>
-<p><button id="retry">Retry</button><button id="connect">Connect…</button></p>`;
+<p><button id="retry">Retry</button></p>`;
 	return `<!doctype html>
 <html lang="en">
 <head>
@@ -179,10 +175,8 @@ button { background: var(--vscode-button-background); color: var(--vscode-button
 ${body}
 <script nonce="${o.nonce}">
 const vscode = acquireVsCodeApi();
-for (const [id, type] of [["retry", "retry"], ["connect", "connect"]]) {
-	const b = document.getElementById(id);
-	if (b) b.onclick = () => vscode.postMessage({ type });
-}
+const retry = document.getElementById("retry");
+if (retry) retry.onclick = () => vscode.postMessage({ type: "retry" });
 </script>
 </body>
 </html>`;

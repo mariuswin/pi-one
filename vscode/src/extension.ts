@@ -9,15 +9,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as vscode from "vscode";
 import { logTail, spawnFirst } from "./autostart.ts";
-import { chatHtml, type HubAddress, hubDir, missingHtml, parseStartLink, readHubdState, resolveChatPath, startCandidates } from "./hub.ts";
+import { chatHtml, hubDir, missingHtml, readHubdState, resolveChatPath, startCandidates } from "./hub.ts";
 
 /** How long a started hubd may take to write hubd.json before the panel gives up. */
 const START_TIMEOUT_MS = 15_000;
 
 const VIEW = "piOne.chat";
-const LINK_KEY = "piOne.startLink";
+/** Where 0.1–0.2 kept a hubd start link (with its token) from the removed Connect command. */
+const OLD_LINK_KEY = "piOne.startLink";
 
-type FromWebview = { type: "ready" } | { type: "retry" } | { type: "connect" } | { type: "connection"; open: boolean } | { type: "openFile"; path: string; line?: number; diff?: boolean; cwd?: string | null };
+type FromWebview = { type: "ready" } | { type: "retry" } | { type: "connection"; open: boolean } | { type: "openFile"; path: string; line?: number; diff?: boolean; cwd?: string | null };
 
 let panel: vscode.WebviewPanel | undefined;
 /** What the panel shows now, so a changed hubd.json re-renders only when the address changed. */
@@ -30,11 +31,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
 	const config = () => vscode.workspace.getConfiguration("piOne");
 	const dir = () => hubDir(config().get<string>("hubDir"));
 
-	const address = async (): Promise<{ hub?: HubAddress; manual: boolean }> => {
-		const link = await ctx.secrets.get(LINK_KEY);
-		const manual = link ? parseStartLink(link) : undefined;
-		return manual ? { hub: { ...manual, source: "link" }, manual: true } : { hub: readHubdState(dir()), manual: false };
-	};
+	// One way to the hub: the running hubd (hubd.json), else the one the extension starts. A start
+	// link saved by the old Connect command would hold a stale token: drop it.
+	void ctx.secrets.delete(OLD_LINK_KEY);
 
 	/**
 	 * No hub found: start one (once; Retry starts again after a failure) and watch for its
@@ -86,13 +85,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
 	const render = async (force = false) => {
 		if (!panel) return;
-		const { hub, manual } = await address();
+		const hub = readHubdState(dir());
 		if (hub && start) {
 			// The hub is up (ours or another): the start attempt is over.
 			if (start.timer) clearInterval(start.timer);
 			start = undefined;
 		}
-		if (!hub && !manual && !start) void autoStart();
+		if (!hub && !start) void autoStart();
 		const key = hub ? `${hub.base} ${hub.token}` : start?.until ? `starting ${start.label}` : `none ${start?.error ?? ""}`;
 		if (!force && key === shown) return;
 		shown = key;
@@ -150,7 +149,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
 				if (start?.error) start = undefined;
 				void render(true);
 			}
-			else if (m.type === "connect") void vscode.commands.executeCommand("piOne.connect");
 			// The chat lost hubd: if its process is gone (crashed, hubd.json left behind), this
 			// switches to "starting" and brings up a new one; a short drop just reconnects.
 			else if (m.type === "connection" && !m.open) setTimeout(() => void render(), 1000);
@@ -163,20 +161,6 @@ export function activate(ctx: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand("piOne.openChat", () => {
 			if (panel) return panel.reveal();
 			setup(vscode.window.createWebviewPanel(VIEW, "pi-one", vscode.ViewColumn.One, { enableScripts: true, retainContextWhenHidden: true }));
-		}),
-		vscode.commands.registerCommand("piOne.connect", async () => {
-			const link = await vscode.window.showInputBox({
-				title: "pi-one: hubd start link",
-				prompt: "The link hubd prints (HUBD_READY http://127.0.0.1:PORT/?token=…). Leave empty to find the running hubd automatically again.",
-				password: true,
-				ignoreFocusOut: true,
-				validateInput: (v) => (!v.trim() || parseStartLink(v) ? undefined : "Expected http://127.0.0.1:PORT/?token=…"),
-			});
-			if (link === undefined) return;
-			if (link.trim()) await ctx.secrets.store(LINK_KEY, link.trim());
-			else await ctx.secrets.delete(LINK_KEY);
-			if (panel) void render(true);
-			else void vscode.commands.executeCommand("piOne.openChat");
 		}),
 		// After a window reload VS Code brings the panel back.
 		vscode.window.registerWebviewPanelSerializer(VIEW, {
