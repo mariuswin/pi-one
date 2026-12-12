@@ -1,0 +1,64 @@
+{
+  "name": "pi-one-vscode",
+  "displayName": "pi-one",
+  "description": "The pi-one chat (hub and nodes) in a VS Code panel, next to your files, search and git.",
+  "version": "0.2.0",
+  "publisher": "pi-one",
+  "license": "MIT",
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mariuswin/pi-one"
+  },
+  "type": "module",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./out/extension.cjs",
+  "activationEvents": [
+    "onWebviewPanel:piOne.chat"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "piOne.openChat",
+        "title": "Open chat",
+        "category": "pi-one"
+      },
+      {
+        "command": "piOne.connect",
+        "title": "Connect to hub\u2026",
+        "category": "pi-one"
+      }
+    ],
+    "configuration": {
+      "title": "pi-one",
+      "properties": {
+        "piOne.hubDir": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Folder of the pi-one hub state, where a running hubd writes `hubd.json` with its address. Empty: `$PI_HUB_DIR`, else `~/.pi/hub`."
+        },
+        "piOne.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Start hubd when the chat opens and none is running (see `#piOne.hubStartCommand#`). The started hubd keeps running after VS Code closes."
+        },
+        "piOne.hubStartCommand": {
+          "type": [
+            "string",
+            "array"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": "",
+          "markdownDescription": "How to start hubd when none runs: a shell command line, or an argument list (no shell), e.g. `[\"node\", \"--experimental-transform-types\", \"/path/to/pi-one/hubd/main.ts\"]`. It must keep running (hubd stays in the background). Empty: `pi-one-hubd` on PATH, else a pi-one checkout (`PI_ONE_DIR` or an open folder) with `node` on PATH, else `pi-one-gui` (the desktop window)."
+        }
+      }
+    }
+  }
+}

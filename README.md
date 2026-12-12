@@ -100,6 +100,20 @@ Either way, a small local server (`hubd`, only on 127.0.0.1, with a session toke
 so instead of starting a second hub (and the other way round). `pi install` does not build the
 GUI; use a checkout for it.
 
+### In VS Code / VSCodium
+
+The same chat also runs as a panel in VS Code or VSCodium, with the editor's file explorer,
+search and git around it. Paths in the chat (`src/a.ts:12`) open in the editor; Alt-click shows
+the file's git diff. Build and install it from a checkout:
+
+```sh
+npm run vscode:package                       # → vscode/pi-one.vsix (with Nix: nix develop -c npm run vscode:package)
+codium --install-extension vscode/pi-one.vsix   # or: code --install-extension …
+```
+
+Then run **pi-one: Open chat** from the command palette. It uses a running hubd or starts one
+(`pi-one-hubd`, a checkout, or the desktop app). Details: [vscode/README.md](vscode/README.md).
+
 ## Security
 
 pi-one assumes your hub runs on a model you trust and that nodes may run on external models

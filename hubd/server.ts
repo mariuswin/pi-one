@@ -5,6 +5,10 @@
  * header); Host must be the loopback address (against DNS rebinding); WebSocket and writing
  * requests must come from the same origin. The hub model's thinking is dropped here and never
  * reaches the browser.
+ *
+ * The VS Code extension's webview (origin vscode-webview://…) is the one cross-origin client: it
+ * has no cookie, so it sends the token as a Bearer header (and as ?access_token= where a header is
+ * impossible: the WebSocket and <img> assets). Only that origin gets CORS headers.
  */
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -242,6 +246,11 @@ function cookie(req: IncomingMessage, name: string): string | undefined {
 	return undefined;
 }
 
+/** The origin of a VS Code / VSCodium webview, the only cross-origin page hubd answers. */
+export function isWebviewOrigin(o: string | undefined): o is string {
+	return !!o && /^vscode-webview:\/\/[a-z0-9-]{1,64}$/i.test(o);
+}
+
 export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: ClientMessage) => void; attachPi: (pi: PiRpc) => void } {
 	let port = 0;
 	const clients = new Set<WebSocket>();
@@ -259,11 +268,12 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 	const hostOk = (req: IncomingMessage) => req.headers.host === `127.0.0.1:${port}` || req.headers.host === `localhost:${port}`;
 	const originOk = (req: IncomingMessage) => {
 		const o = req.headers.origin;
-		return !o || o === `http://127.0.0.1:${port}` || o === `http://localhost:${port}`;
+		return !o || o === `http://127.0.0.1:${port}` || o === `http://localhost:${port}` || isWebviewOrigin(o);
 	};
-	const authed = (req: IncomingMessage) => {
+	/** Cookie (the browser and app) or Bearer header; ?access_token= only where no header can be set. */
+	const authed = (req: IncomingMessage, queryToken?: string | null) => {
 		const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
-		return tokenOk(bearer ?? cookie(req, "hubd_token"), opts.token);
+		return tokenOk(bearer ?? cookie(req, "hubd_token") ?? queryToken ?? undefined, opts.token);
 	};
 
 	const server = createServer((req, res) => {
@@ -275,13 +285,23 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 	async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		if (!hostOk(req)) return send(res, 421, "Wrong host.");
 		const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+		// CORS for the VS Code webview only; its preflight carries no token.
+		const origin = req.headers.origin;
+		if (isWebviewOrigin(origin) && url.pathname.startsWith("/api/")) {
+			res.setHeader("access-control-allow-origin", origin);
+			res.setHeader("vary", "origin");
+			if (req.method === "OPTIONS") {
+				res.writeHead(204, { "access-control-allow-methods": "GET, POST, PUT", "access-control-allow-headers": "authorization, content-type", "access-control-max-age": "600" });
+				return void res.end();
+			}
+		}
 		// Start link: sets the cookie and drops the token from the address bar.
 		if (url.pathname === "/" && url.searchParams.has("token")) {
 			if (!tokenOk(url.searchParams.get("token") ?? undefined, opts.token)) return send(res, 401, "Wrong token.");
 			res.writeHead(302, { location: "/", "set-cookie": `hubd_token=${encodeURIComponent(opts.token)}; HttpOnly; SameSite=Strict; Path=/`, "cache-control": "no-store" });
 			return void res.end();
 		}
-		if (!authed(req)) return send(res, 401, "Open pi-one with the link that hubd printed (or start the app).");
+		if (!authed(req, url.pathname === "/api/asset" ? url.searchParams.get("access_token") : null)) return send(res, 401, "Open pi-one with the link that hubd printed (or start the app).");
 		if (req.method !== "GET" && !originOk(req)) return send(res, 403, "Wrong origin.");
 		const g = opts.graph;
 		const pi = opts.pi();
@@ -468,7 +488,8 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 
 	const wss = new WebSocketServer({ noServer: true });
 	server.on("upgrade", (req, socket, head) => {
-		if (!hostOk(req) || !originOk(req) || !authed(req) || new URL(req.url ?? "/", "http://x").pathname !== "/ws") {
+		const u = new URL(req.url ?? "/", "http://x");
+		if (!hostOk(req) || !originOk(req) || !authed(req, u.searchParams.get("access_token")) || u.pathname !== "/ws") {
 			socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
 			return socket.destroy();
 		}

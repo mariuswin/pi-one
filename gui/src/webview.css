@@ -1,0 +1,47 @@
+/* VS Code webview: the chat alone, full height; colours follow the editor theme where it has them. */
+body.vscode-dark,
+body.vscode-high-contrast {
+	--bg: var(--vscode-editor-background, #16181d);
+	--fg: var(--vscode-editor-foreground, #d8dee9);
+}
+body {
+	background: var(--bg);
+	color: var(--fg);
+}
+.wv {
+	display: flex;
+	flex-direction: column;
+	height: 100vh;
+}
+.wv-bar {
+	display: flex;
+	align-items: center;
+	gap: 0.4286rem;
+	padding: 0.4286rem 0.8571rem;
+	border-bottom: 1px solid var(--line);
+	flex: none;
+}
+.wv-switch {
+	background: transparent;
+	border-color: transparent;
+	font-weight: 600;
+	max-width: min(28rem, 80vw);
+	text-overflow: ellipsis;
+}
+.wv-switch:hover,
+.wv-switch:focus {
+	border-color: var(--line);
+}
+.wv-back {
+	font-size: 0.8571rem;
+}
+/* file paths in the chat open in the editor */
+.md .path-link {
+	cursor: pointer;
+	text-decoration: underline dotted;
+	text-underline-offset: 0.2em;
+}
+.md code.path-link:hover,
+.md a.path-link:hover {
+	color: var(--accent);
+}
