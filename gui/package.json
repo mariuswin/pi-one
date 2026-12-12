@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:webview": "tsc --noEmit && vite build --config vite.webview.config.ts"
   },
   "dependencies": {
     "@codemirror/language": "6.13.1",

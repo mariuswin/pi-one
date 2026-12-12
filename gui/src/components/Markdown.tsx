@@ -3,6 +3,7 @@ import { memo, type ReactNode, useEffect, useId, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, resolvePath } from "../api";
+import { hasHost, openInHost, parsePathRef } from "../host";
 import { CodeBlock } from "./CodeBlock";
 
 mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict" });
@@ -99,6 +100,22 @@ export const Markdown = memo(function Markdown({ text, baseFile, onOpenFile, anc
 						);
 					},
 					code({ className, children }) {
+						// Inside VS Code, an inline `path/to/file.ts:12` opens in the editor (Alt: as a diff).
+						const t = typeof children === "string" ? children : "";
+						if (hasHost() && !className && parsePathRef(t)) {
+							return (
+								<code
+									className="path-link"
+									role="link"
+									tabIndex={0}
+									title="Open in the editor (Alt: show the git diff)"
+									onClick={(e) => openInHost(t, { diff: e.altKey })}
+									onKeyDown={(e) => e.key === "Enter" && openInHost(t, { diff: e.altKey })}
+								>
+									{children}
+								</code>
+							);
+						}
 						return <code className={className}>{children}</code>;
 					},
 					img({ src, alt }) {
@@ -117,6 +134,20 @@ export const Markdown = memo(function Markdown({ text, baseFile, onOpenFile, anc
 									onClick={(e) => {
 										e.preventDefault();
 										onOpenFile!(resolvePath(baseFile!, h.replace(/#.*$/, "")));
+									}}
+								>
+									{children}
+								</a>
+							);
+						}
+						if (hasHost() && (h.startsWith("file://") || !/^[a-z][a-z0-9+.-]*:/i.test(h)) && parsePathRef(h.replace(/^file:\/\//, ""))) {
+							return (
+								<a
+									href={h}
+									className="path-link"
+									onClick={(e) => {
+										e.preventDefault();
+										openInHost(h, { diff: e.altKey });
 									}}
 								>
 									{children}
