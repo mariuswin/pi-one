@@ -187,11 +187,44 @@ export type ServerMessage =
 	| { type: "pi_exit"; code: number | null; stderr: string }
 	| { type: "connection"; open: boolean };
 
+/**
+ * Where hubd is. The browser and the desktop app load the page from hubd itself: relative URLs and
+ * the login cookie (the defaults). The VS Code webview runs on another origin and sets both: hubd's
+ * base URL and the token, sent as a Bearer header (and as ?access_token= for the WebSocket and
+ * images, which cannot carry headers).
+ */
+const hub = { base: "", token: undefined as string | undefined };
+
+export function configureApi(c: { base: string; token?: string }): void {
+	hub.base = c.base.replace(/\/+$/, "");
+	hub.token = c.token || undefined;
+	// A new hub (other port or token): reconnect the live socket.
+	if (socket) {
+		const old = socket;
+		socket = undefined;
+		old.close();
+		connect();
+	}
+}
+
+/** The hub address the api uses ("" = the page's own origin). */
+export const apiBase = () => hub.base;
+
+const withToken = (url: string) => (hub.token ? `${url}${url.includes("?") ? "&" : "?"}access_token=${encodeURIComponent(hub.token)}` : url);
+
+export function socketUrl(): string {
+	if (hub.base) return withToken(`${hub.base.replace(/^http/, "ws")}/ws`);
+	return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-	const res = await fetch(path, {
+	const headers: Record<string, string> = {};
+	if (body !== undefined) headers["content-type"] = "application/json";
+	if (hub.token) headers.authorization = `Bearer ${hub.token}`;
+	const res = await fetch(hub.base + path, {
 		method,
-		credentials: "same-origin",
-		headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+		credentials: hub.base ? "omit" : "same-origin",
+		headers: Object.keys(headers).length ? headers : undefined,
 		body: body !== undefined ? JSON.stringify(body) : undefined,
 	});
 	const text = await res.text();
@@ -222,7 +255,7 @@ export const api = {
 	saveSettings: (patch: { zoom?: number }) => call<{ zoom: number }>("PUT", "/api/settings", patch),
 	readFile: (path: string) => call<{ path: string; content: string; mtime: string }>("GET", `/api/file?path=${q(path)}`),
 	writeFile: (path: string, content: string, mtime?: string) => call<{ path: string; mtime: string }>("PUT", `/api/file?path=${q(path)}`, { content, mtime }),
-	assetUrl: (path: string) => `/api/asset?path=${q(path)}`,
+	assetUrl: (path: string) => withToken(`${hub.base}/api/asset?path=${q(path)}`),
 	hubMessages: () => call<{ messages: HubMessage[] }>("GET", "/api/hub/messages"),
 	hubState: () => call<{ model?: { provider: string; id: string; name?: string }; isStreaming?: boolean }>("GET", "/api/hub/state"),
 	prompt: (text: string, behavior?: "steer" | "followUp") => call<unknown>("POST", "/api/hub/prompt", { text, behavior }),
@@ -288,7 +321,7 @@ const emit = (m: ServerMessage) => {
 export function connect(): void {
 	// Idempotent (React StrictMode runs effects twice in development).
 	if (socket && socket.readyState <= WebSocket.OPEN) return;
-	const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+	const ws = new WebSocket(socketUrl());
 	socket = ws;
 	ws.onopen = () => emit({ type: "connection", open: true });
 	ws.onmessage = (e) => {
