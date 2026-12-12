@@ -1,6 +1,6 @@
 {
   "name": "pi-one",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "One session, many contexts: a hub extension for the pi coding agent with a session graph, Beads tasks, a clingo rule engine and notes vaults.",
   "type": "module",
   "license": "MIT",

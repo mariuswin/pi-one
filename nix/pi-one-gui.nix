@@ -36,7 +36,7 @@
 }:
 
 let
-  version = "0.1.0";
+  version = "0.2.0";
 
   # Never copy build output or installed modules of a checkout (path: flake refs would include them).
   clean =
@@ -61,7 +61,7 @@ let
     inherit version;
     src = clean ../gui;
     nodejs = nodejs_24;
-    npmDepsHash = "sha256-+BolnRhIPRdcWhD9q2ynKvt3eC+lU7OcMIlaV37F5yI=";
+    npmDepsHash = "sha256-oXETmRGzn9tjfxHdbBLwa+CxXKkIF6x2Mdyxk8m8T/g=";
     # Only `vite build`: `npm run build` also type-checks, and gui/'s tsc finds @types/node in the
     # checkout's top-level node_modules, which this build does not have. `npm run check` type-checks.
     buildPhase = ''
@@ -85,7 +85,7 @@ let
       filter = path: _type: !(lib.hasPrefix (toString ../gui) path) && !(lib.hasPrefix (toString ../test) path);
     };
     nodejs = nodejs_24;
-    npmDepsHash = "sha256-FUyfCmWMwkIDPf/F5ihq9NjFIHYNRw+qbRK83olZOrA=";
+    npmDepsHash = "sha256-FHopyKgkIfSTqP/JrsjrL/yXEcfIqQnd8wOkaGgajUo=";
     dontNpmBuild = true;
     # hubd imports the pi SDK, which is a dev/peer dependency of the extension package.
     dontNpmPrune = true;

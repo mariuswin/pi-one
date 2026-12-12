@@ -1,6 +1,6 @@
 [package]
 name = "pi-one-gui"
-version = "0.1.0"
+version = "0.2.0"
 description = "Desktop window for pi-one: starts hubd and shows its GUI"
 edition = "2021"
 license = "MIT"
