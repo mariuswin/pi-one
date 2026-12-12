@@ -8,7 +8,7 @@ import type { ItemRow, LifecycleEventRow, ModelClass, NewNode, NodeRow, VaultKin
 import type { Task, TaskOrigin } from "./tasks/types.ts";
 import { hubDir, hubPaths } from "./paths.ts";
 import { loadKinds, type KindTemplate } from "./runtime/kinds.ts";
-import { type ResolvableClass, resolveModelClass } from "./runtime/models.ts";
+import { type ResolvableClass, resolveModelClassFresh } from "./runtime/models.ts";
 import { NodeRuntime } from "./runtime/runtime.ts";
 import { summarizeNode, type Topic } from "./runtime/summaries.ts";
 import { Lifecycle } from "./lifecycle/lifecycle.ts";
@@ -229,7 +229,7 @@ export class Hub {
 
 	async resolveModel(cls: ResolvableClass) {
 		const mr = await this.modelRuntime();
-		return resolveModelClass(cls, mr, this.opts.fallbackModel());
+		return resolveModelClassFresh(cls, mr, this.opts.fallbackModel());
 	}
 
 	/** Regenerates L0 and L1 of a node with the `cheap` model class (`private` for private nodes). */

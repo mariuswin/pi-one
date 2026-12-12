@@ -349,6 +349,18 @@ same recorded change as `pi-one-admin privacy <slug> --model-class C`, listed un
 undoable; private nodes show their private model instead) and the effort of the class the node or
 the hub runs on (written to `models.json`; for `private` also applied to the running hub at once).
 
+"models…" next to them opens the Models dialog: the provider and model of each class, picked from
+pi's catalog (`~/.pi/agent/models.json`), and that catalog's providers (add or edit name, base URL,
+API type, model IDs; "Fetch model list" asks `GET <baseUrl>/models` without a key and falls back to
+typing IDs). The key field takes only a *reference*: a `!command` that prints the key from your
+secret manager, or `$NAME`, or a dummy word for keyless local servers; a literal key is refused and
+an existing one is never sent to the GUI. hubd writes both files atomically (temp file + rename)
+after a copy to `<file>.before-gui-YYYYMMDD-HHMMSS` (the newest 20 are kept). Endpoints:
+`GET /api/models/catalog`, `PUT /api/models/class-model`, `PUT /api/models/provider`,
+`POST /api/models/discover`. pi loads its catalog once per process: node turns reload it when a
+class names a model the registry does not know yet, but the hub itself (pi in RPC mode) sees a
+newly added provider only after a restart ("Start hub").
+
 The file is read before every node turn, so changes apply without a restart, even to a node that
 is already open. A missing file or class falls back to the model currently selected in pi; the
 node's reply shows a note when that happens. API keys stay in pi's own auth

@@ -86,6 +86,43 @@ export interface NodeDetail {
 export type ModelClassName = "strong" | "medium" | "cheap";
 
 /** ~/.pi/hub/models.json as hubd reports it: provider, model and effort (thinking level) per class. */
+/** How a provider's apiKey is given; "literal" keys are never sent to the GUI. */
+export type KeyKind = "command" | "env" | "placeholder" | "literal" | "none";
+
+export interface CatalogProvider {
+	name: string;
+	baseUrl: string | null;
+	api: string | null;
+	keyKind: KeyKind;
+	/** The key reference (!command, $ENV, dummy word); null for a literal key or none. */
+	apiKey: string | null;
+	models: { id: string; name?: string }[];
+}
+
+export interface CatalogInfo extends ModelsInfo {
+	providers: CatalogProvider[];
+	/** API types pi knows (openai-completions, anthropic-messages …). */
+	apis: string[];
+	/** Classes whose provider/model is not in the catalog (built-in provider or removed model). */
+	outside: string[];
+	catalogError: string | null;
+}
+
+export interface CatalogWrite {
+	/** Path of the timestamped copy made before writing. */
+	backup: string | null;
+	note?: string;
+}
+
+export interface ProviderInput {
+	name: string;
+	baseUrl: string;
+	api: string;
+	apiKey?: string | null;
+	models: string[];
+	create: boolean;
+}
+
 export interface ModelsInfo {
 	classes: Partial<Record<ModelClassName | "private", { provider: string; model: string; thinking: string | null }>>;
 	levels: string[];
@@ -196,6 +233,14 @@ export const api = {
 	models: () => call<ModelsInfo>("GET", "/api/models"),
 	setModelClass: (slug: string, modelClass: ModelClassName) => call<{ id: string; text: string }>("PUT", "/api/node/model-class", { slug, modelClass }),
 	setEffort: (cls: ModelClassName | "private", level: string | null) => call<ModelsInfo>("PUT", "/api/models/effort", { cls, level }),
+	/** pi's provider catalog (~/.pi/agent/models.json) plus the class assignments. */
+	catalog: () => call<CatalogInfo>("GET", "/api/models/catalog"),
+	/** Points a class (strong, medium, cheap, private) at a provider and model from the catalog. */
+	assignClassModel: (cls: ModelClassName | "private", provider: string, model: string) => call<CatalogInfo & CatalogWrite>("PUT", "/api/models/class-model", { cls, provider, model }),
+	/** Adds (create: true) or edits a provider. apiKey is a reference (!command, $ENV) or omitted to keep the stored one. */
+	saveProvider: (p: ProviderInput) => call<CatalogInfo & CatalogWrite & { saved: string }>("PUT", "/api/models/provider", p),
+	/** Asks the provider's OpenAI-style /models endpoint (no key sent) for its model IDs. */
+	discoverModels: (baseUrl: string) => call<{ ok: true; models: string[] } | { ok: false; reason: string }>("POST", "/api/models/discover", { baseUrl }),
 };
 
 export interface ContentBlock {

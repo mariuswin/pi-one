@@ -1707,6 +1707,11 @@ button.link:hover:not(:disabled) {
 	color: var(--fg);
 	border-color: var(--line);
 }
+.model-pick-open {
+	font-size: 0.7857rem;
+	padding: 0.1429rem 0.2857rem;
+	white-space: nowrap;
+}
 .model-pick-error {
 	font-size: 0.7857rem;
 	color: var(--err);
@@ -1861,4 +1866,108 @@ button.link:hover:not(:disabled) {
 }
 .turn-claude .live-strip + .job-progress {
 	margin-top: 0.4286rem;
+}
+
+/* models dialog: classes (provider + model each) and pi's providers; same quiet style as the rest */
+.model-settings .ms-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5714rem;
+}
+.ms-section {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5714rem;
+	margin-bottom: 1.4286rem;
+}
+.ms-section > p {
+	margin: 0;
+}
+.ms-section-title {
+	font-size: 0.7857rem;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	color: var(--muted);
+}
+.ms-name {
+	font-weight: 600;
+}
+.ms-classes {
+	display: flex;
+	flex-direction: column;
+	gap: 0.2857rem;
+}
+.ms-class {
+	display: grid;
+	grid-template-columns: 11rem minmax(8rem, 14rem) minmax(0, 1fr);
+	gap: 0.5714rem;
+	align-items: center;
+	padding: 0.4286rem 0.5714rem;
+	border-radius: 6px;
+	background: var(--bg3);
+}
+.ms-class select {
+	min-width: 0;
+	text-overflow: ellipsis;
+}
+.ms-providers {
+	display: flex;
+	flex-direction: column;
+	gap: 0.2857rem;
+}
+.ms-provider {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5714rem;
+	padding: 0.4286rem 0.5714rem;
+	border-radius: 6px;
+	background: var(--bg3);
+}
+.ms-provider-main {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.ms-provider-main .muted {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.ms-form label {
+	display: grid;
+	grid-template-columns: 9rem minmax(0, 1fr);
+	gap: 0.5714rem;
+	align-items: center;
+}
+.ms-form label.ms-models {
+	align-items: start;
+}
+.ms-form label > span {
+	color: var(--muted);
+}
+.ms-form textarea {
+	font-family: var(--mono);
+	font-size: 0.8571rem;
+	resize: vertical;
+}
+.ms-form input:disabled {
+	opacity: 0.6;
+}
+.ms-indent {
+	margin-left: 9.5714rem !important;
+	align-items: center;
+}
+.ms-status {
+	min-width: 0;
+}
+.ms-error {
+	color: var(--err);
+	margin: 0;
+	white-space: pre-wrap;
+}
+.ms-note {
+	margin: 0;
+	overflow-wrap: anywhere;
 }

@@ -17,7 +17,8 @@ import { readClaudeSession, readTranscript } from "../core/import/sessions.ts";
 import type { ModelClass } from "../core/graph/types.ts";
 import { describeEvent } from "../core/lifecycle/lifecycle.ts";
 import { describeRepair, MODEL_CLASSES, RepairError, setPrivacy } from "../core/lifecycle/repair.ts";
-import { loadModelClasses, type ResolvableClass, setClassThinking, THINKING_LEVELS, type ThinkingLevel } from "../core/runtime/models.ts";
+import { CatalogError, catalogHas, discoverModels, PROVIDER_APIS, type ProviderInput, readCatalog, saveProvider } from "../core/runtime/catalog.ts";
+import { loadModelClasses, RESOLVABLE_CLASSES, type ResolvableClass, setClassModel, setClassThinking, THINKING_LEVELS, type ThinkingLevel } from "../core/runtime/models.ts";
 import { lockHolder } from "../core/lock.ts";
 import { hubPaths } from "../core/paths.ts";
 import { tooBroad } from "../core/policy/access.ts";
@@ -197,6 +198,18 @@ function modelsJson() {
 	return { classes, levels: THINKING_LEVELS, error: error ?? null };
 }
 
+/** The catalog (providers and their models from pi's models.json) plus the class assignments. */
+export function catalogJson() {
+	const cat = readCatalog();
+	const models = modelsJson();
+	const classes = models.classes as Record<string, { provider: string; model: string }>;
+	// Classes pointing at a model the catalog does not list (e.g. a built-in provider, or a removed model).
+	const outside = Object.entries(classes)
+		.filter(([, v]) => !catalogHas(cat.providers, v.provider, v.model))
+		.map(([k]) => k);
+	return { ...models, providers: cat.providers, apis: PROVIDER_APIS, outside, catalogError: cat.error ?? null };
+}
+
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
 	const text = typeof body === "string" ? body : JSON.stringify(body);
 	res.writeHead(status, { "content-type": typeof body === "string" ? "text/plain; charset=utf-8" : "application/json", "cache-control": "no-store", ...headers });
@@ -330,6 +343,56 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 				let note: string | undefined;
 				if (cls === "private" && level && pi?.running) await pi.command("set_thinking_level", { level }).catch((e: Error) => (note = `Saved, but the hub did not take it now: ${e.message}`));
 				return send(res, 200, { ...modelsJson(), note });
+			}
+			// pi's provider catalog (~/.pi/agent/models.json) and which provider/model each class uses.
+			case "GET /api/models/catalog":
+				return send(res, 200, catalogJson());
+			case "PUT /api/models/class-model": {
+				const { cls, provider, model } = await json<{ cls: ResolvableClass; provider: string; model: string }>();
+				if (!(RESOLVABLE_CLASSES as readonly string[]).includes(cls)) return send(res, 400, { error: `Unknown class "${cls}".` });
+				const cat = readCatalog();
+				if (cat.error) return send(res, 409, { error: cat.error });
+				if (!catalogHas(cat.providers, provider, model)) return send(res, 400, { error: `${provider}/${model} is not in pi's catalog (~/.pi/agent/models.json). Add it to the provider first.` });
+				let backup: string | undefined;
+				try {
+					backup = setClassModel(cls, provider, model).backup;
+				} catch (e) {
+					return send(res, 409, { error: (e as Error).message });
+				}
+				// The hub runs on the private class (main.ts): switch it at once. pi's RPC only knows the
+				// catalog it started with, so a just-added provider needs a hub restart.
+				let note: string | undefined;
+				if (cls === "private" && pi?.running) {
+					await pi.command("set_model", { provider, modelId: model }).catch((e: Error) => (note = `Saved. The hub keeps its current model until it restarts (${e.message}).`));
+					const level = loadModelClasses().map.private?.thinking;
+					if (!note && level) await pi.command("set_thinking_level", { level }).catch(() => undefined);
+				}
+				return send(res, 200, { ...catalogJson(), backup: backup ?? null, note });
+			}
+			case "PUT /api/models/provider": {
+				const input = await json<ProviderInput>();
+				try {
+					const { provider, backup } = saveProvider(input);
+					const after = catalogJson();
+					const broken = Object.entries(after.classes as Record<string, { provider: string; model: string }>)
+						.filter(([, v]) => v.provider === provider.name && !provider.models.some((m) => m.id === v.model))
+						.map(([k, v]) => `${k} (${v.model})`);
+					const note = broken.length ? `These classes now name a model that is no longer listed: ${broken.join(", ")}.` : undefined;
+					return send(res, 200, { ...after, saved: provider.name, backup: backup ?? null, note });
+				} catch (e) {
+					if (e instanceof CatalogError) return send(res, 400, { error: e.message });
+					throw e;
+				}
+			}
+			case "POST /api/models/discover": {
+				// Optional: an OpenAI-style GET <baseUrl>/models, sent without any key.
+				const { baseUrl } = await json<{ baseUrl: string }>();
+				try {
+					return send(res, 200, await discoverModels(baseUrl));
+				} catch (e) {
+					if (e instanceof CatalogError) return send(res, 400, { error: e.message });
+					throw e;
+				}
 			}
 			case "GET /api/changes":
 				return send(res, 200, g.lifecycleEvents({ includeUndone: true, limit: 100 }).map((e) => ({ id: e.id, at: e.at, action: e.action, auto: !!e.auto, text: describeEvent(g, e), undone: !!e.undone_at })));

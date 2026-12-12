@@ -18,7 +18,7 @@ import { logEvent } from "../log.ts";
 import { canRead, nodeAccess, within } from "../policy/access.ts";
 import { selectNodeTools } from "../policy/node-tools.ts";
 import { nodeBuiltinTools } from "../policy/tools.ts";
-import { type ResolvableClass, resolveModelClass } from "./models.ts";
+import { type ResolvableClass, resolveModelClassFresh } from "./models.ts";
 
 /** Custom entry written into every node session so that any pi instance can recognize it. */
 export const NODE_MARKER = "pi-one-node";
@@ -179,7 +179,7 @@ export class NodeRuntime {
 		await resourceLoader.reload();
 
 		const modelRuntime = await this.opts.modelRuntime();
-		const resolved = resolveModelClass(this.classOf(node), modelRuntime, this.opts.fallbackModel());
+		const resolved = await resolveModelClassFresh(this.classOf(node), modelRuntime, this.opts.fallbackModel());
 		const ownTools = [...nodeBuiltinTools(access, node.slug), ...this.opts.sharedTools(node)];
 
 		const { session } = await createAgentSession({
@@ -331,7 +331,7 @@ export class NodeRuntime {
 
 	/** Re-reads models.json before each turn, so a changed class applies without reopening the node. */
 	private async applyModelClass(node: NodeRow, session: AgentSession, entry: OpenNode): Promise<void> {
-		const resolved = resolveModelClass(this.classOf(node), await this.opts.modelRuntime(), this.opts.fallbackModel());
+		const resolved = await resolveModelClassFresh(this.classOf(node), await this.opts.modelRuntime(), this.opts.fallbackModel());
 		// Report a fallback once per change, not on every turn.
 		if (resolved.fallback !== entry.lastFallback) entry.modelNote = resolved.fallback;
 		entry.lastFallback = resolved.fallback;

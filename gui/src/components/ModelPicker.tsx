@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type ModelClassName, type ModelsInfo, type NodeDetail } from "../api";
+import { ModelSettings } from "./ModelSettings";
 
 const CLASSES: ModelClassName[] = ["strong", "medium", "cheap"];
 
@@ -10,10 +11,12 @@ const shortModel = (m?: { provider: string; model: string }) => (m ? `${m.provid
  * recorded change, like `pi-one-admin privacy --model-class`); private nodes and the hub always run
  * on the private class. Effort is pi's thinking level, kept per class in ~/.pi/hub/models.json, so
  * it applies to every node on that class (and, for the private class, to the hub at once).
+ * "Models…" opens the dialog for the provider and model of each class and pi's providers.
  */
 export function ModelPicker({ node, hubModel }: { node?: NodeDetail; hubModel?: string }) {
 	const [info, setInfo] = useState<ModelsInfo>();
 	const [error, setError] = useState<string>();
+	const [settings, setSettings] = useState(false);
 	const load = useCallback(() => {
 		api.models()
 			.then(setInfo)
@@ -64,6 +67,17 @@ export function ModelPicker({ node, hubModel }: { node?: NodeDetail; hubModel?: 
 						</option>
 					))}
 				</select>
+			)}
+			<button className="model-pick-open" title="Models: provider and model per class, and providers (keys only as references)" onClick={() => setSettings(true)}>
+				models…
+			</button>
+			{settings && (
+				<ModelSettings
+					onClose={() => {
+						setSettings(false);
+						load();
+					}}
+				/>
 			)}
 			{error && (
 				<span className="model-pick-error" title={error}>

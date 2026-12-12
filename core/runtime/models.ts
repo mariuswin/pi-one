@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import type { ModelClass } from "../graph/types.ts";
 import { hubPaths } from "../paths.ts";
+import { writeJsonWithBackup } from "./json-file.ts";
 
 /** pi's thinking levels ("effort"); pi clamps a level the model does not support to one it does. */
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -60,6 +61,27 @@ export function setClassThinking(cls: ResolvableClass, level: ThinkingLevel | nu
 	return loadModelClasses(path).map;
 }
 
+export const RESOLVABLE_CLASSES = ["strong", "medium", "cheap", "private"] as const satisfies readonly ResolvableClass[];
+
+/**
+ * Points one class at a provider and model (keeping its effort and everything else in the file).
+ * Writes atomically, with a timestamped backup. The caller checks that the model is in the catalog.
+ */
+export function setClassModel(cls: ResolvableClass, provider: string, model: string, path = hubPaths.models()): { map: ModelClassMap; backup?: string } {
+	if (!(RESOLVABLE_CLASSES as readonly string[]).includes(cls)) throw new Error(`Unknown class "${cls}".`);
+	if (!provider || !model) throw new Error("Provider and model are required.");
+	let raw: Record<string, unknown> = {};
+	if (existsSync(path)) {
+		const { error } = loadModelClasses(path);
+		if (error) throw new Error(error);
+		raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+	}
+	const prev = (raw[cls] && typeof raw[cls] === "object" ? raw[cls] : {}) as Record<string, unknown>;
+	raw[cls] = { ...prev, provider, model };
+	const backup = writeJsonWithBackup(path, raw);
+	return { map: loadModelClasses(path).map, backup };
+}
+
 export interface ModelLookup<M> {
 	getModel(provider: string, id: string): M | undefined;
 }
@@ -69,6 +91,8 @@ export interface ResolvedModel<M> {
 	thinking?: ModelClassEntry["thinking"];
 	/** Human-readable reason when the class could not be resolved. */
 	fallback?: string;
+	/** The class names a model the registry does not have (yet). */
+	missing?: boolean;
 }
 
 export function resolveModelClass<M>(cls: ResolvableClass, lookup: ModelLookup<M>, fallback: M | undefined, path?: string): ResolvedModel<M> {
@@ -76,6 +100,38 @@ export function resolveModelClass<M>(cls: ResolvableClass, lookup: ModelLookup<M
 	const entry = map[cls];
 	if (!entry) return { model: fallback, fallback: error ?? (Object.keys(map).length ? `no "${cls}" entry in models.json` : undefined) };
 	const m = lookup.getModel(entry.provider, entry.model);
-	if (!m) return { model: fallback, fallback: `model ${entry.provider}/${entry.model} for class "${cls}" not found in the pi model registry` };
+	if (!m) return { model: fallback, missing: true, fallback: `model ${entry.provider}/${entry.model} for class "${cls}" not found in the pi model registry` };
 	return { model: m, thinking: entry.thinking };
+}
+
+/** A registry that can reload pi's catalog (pi's ModelRuntime). */
+export interface RefreshableLookup<M> extends ModelLookup<M> {
+	refresh?(options: { allowNetwork?: boolean }): Promise<unknown>;
+}
+
+const refreshedAt = new WeakMap<object, number>();
+
+/**
+ * Like resolveModelClass, but when the class names a model the registry does not know, reloads
+ * pi's catalog (~/.pi/agent/models.json) once per change of that file and tries again. pi's
+ * ModelRuntime reads the catalog only at start, so a provider added in the GUI would otherwise
+ * stay unknown until the hub restarts.
+ */
+export async function resolveModelClassFresh<M>(cls: ResolvableClass, lookup: RefreshableLookup<M>, fallback: M | undefined, path?: string, catalogPath = hubPaths.agentModels()): Promise<ResolvedModel<M>> {
+	const first = resolveModelClass(cls, lookup, fallback, path);
+	if (!first.missing || typeof lookup.refresh !== "function") return first;
+	let mtime = -1;
+	try {
+		mtime = statSync(catalogPath).mtimeMs;
+	} catch {
+		// no catalog file: nothing new to load
+	}
+	if (mtime < 0 || refreshedAt.get(lookup) === mtime) return first;
+	refreshedAt.set(lookup, mtime);
+	try {
+		await lookup.refresh({ allowNetwork: false });
+	} catch {
+		return first;
+	}
+	return resolveModelClass(cls, lookup, fallback, path);
 }
