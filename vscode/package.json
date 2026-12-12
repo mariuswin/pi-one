@@ -1,0 +1,48 @@
+{
+  "name": "pi-one-vscode",
+  "displayName": "pi-one",
+  "description": "The pi-one chat (hub and nodes) in a VS Code panel, next to your files, search and git.",
+  "version": "0.1.0",
+  "publisher": "pi-one",
+  "license": "MIT",
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mariuswin/pi-one"
+  },
+  "type": "module",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./out/extension.cjs",
+  "activationEvents": [
+    "onWebviewPanel:piOne.chat"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "piOne.openChat",
+        "title": "Open chat",
+        "category": "pi-one"
+      },
+      {
+        "command": "piOne.connect",
+        "title": "Connect to hub\u2026",
+        "category": "pi-one"
+      }
+    ],
+    "configuration": {
+      "title": "pi-one",
+      "properties": {
+        "piOne.hubDir": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Folder of the pi-one hub state, where a running hubd writes `hubd.json` with its address. Empty: `$PI_HUB_DIR`, else `~/.pi/hub`."
+        }
+      }
+    }
+  }
+}

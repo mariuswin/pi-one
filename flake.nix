@@ -23,6 +23,9 @@
             pkgs.ripgrep
             pkgs.git
             pkgs.tmux
+            # bundle and package the VS Code extension (npm run vscode:package)
+            pkgs.esbuild
+            pkgs.vsce
             self.packages.${pkgs.stdenv.hostPlatform.system}.bd
           ];
         };

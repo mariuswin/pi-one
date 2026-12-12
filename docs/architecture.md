@@ -451,7 +451,9 @@ Tauri window (gui/src-tauri) ──starts──▶ hubd (Node, hubd/) ──spaw
 - **Security:** hubd listens on 127.0.0.1 only. Every request needs the session token (a
   `Bearer` header, or the HttpOnly `SameSite=Strict` cookie that the start link `/?token=…` sets).
   The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding), and
-  WebSocket and non-GET requests must come from the same origin. Files: only below the folders
+  WebSocket and non-GET requests must come from the same origin, or from a VS Code webview
+  (`vscode-webview://…`, the only origin that gets CORS headers; it has no cookie, so it sends the
+  Bearer header, and `?access_token=` only for the WebSocket and `/api/asset`). Files: only below the folders
   of active and dormant nodes (not a node working in the whole home folder), vaults and task
   views; no hidden entries, no names from the policy deny list; only Markdown is read and
   written, images are served as assets. A save fails with 409 when the file changed on disk.
@@ -475,6 +477,12 @@ Tauri window (gui/src-tauri) ──starts──▶ hubd (Node, hubd/) ──spaw
 - **Frontend** (`gui/`, React 19, Vite): Cytoscape for the graph, Milkdown Crepe for the
   Markdown editor (images through `/api/asset`, Mermaid previews, KaTeX), react-markdown for chat.
   `npm --prefix gui run dev` runs Vite against a running hubd (`HUBD_URL` = the start link it printed).
+- **VS Code extension** (`vscode/`): a webview panel with the chat only (`gui/src/webview.tsx`,
+  built by `gui/vite.webview.config.ts` into `vscode/media/`), around the same components. The
+  extension (`vscode/src/extension.ts`, bundled by esbuild) finds hubd through `hubd.json` (or a
+  start link in VS Code's secret storage), passes base URL and token to the page (`configureApi`
+  in `gui/src/api.ts`) and opens files the chat names (`gui/src/host.ts`: inline-code paths and
+  links; Alt = git diff). `npm run vscode:package` builds `vscode/pi-one.vsix`.
 
 ## Files and directories
 
