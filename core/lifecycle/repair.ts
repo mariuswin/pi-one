@@ -231,7 +231,7 @@ export type SessionVerdict = "topic" | "mixed" | "other" | "none" | "unreadable"
 export interface SessionClass {
 	sessionId: string | null;
 	path: string;
-	tool: "pi" | "claude";
+	tool: string;
 	/** The node's live session (never moved). */
 	live: boolean;
 	verdict: SessionVerdict;

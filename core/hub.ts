@@ -16,7 +16,7 @@ import { lifecycleTools } from "./lifecycle/tools.ts";
 import { applyImport, type ImportPlan, type ImportResult, readTranscript } from "./import/sessions.ts";
 import { pastSessionTools } from "./import/tools.ts";
 import { ClaudeJobs } from "./claude/jobs.ts";
-import { claudeCodeTool, claudeJobsTool, nodeCreateTool } from "./claude/tools.ts";
+import { claudeCodeTool, claudeJobsTool, delegateTool, nodeCreateTool } from "./claude/tools.ts";
 import { privateByPath, tooBroad } from "./policy/access.ts";
 import { logEvent } from "./log.ts";
 import { notesTools } from "./notes/tools.ts";
@@ -80,7 +80,7 @@ export class Hub {
 	readonly views: TaskViews;
 	/** Automatic session management: summaries, split, compaction, dormant/archive, merge. */
 	readonly lifecycle: Lifecycle;
-	/** Claude Code delegations running in the background (queued per session, parallel across sessions). */
+	/** Delegations to Claude Code and the other harnesses, running in the background (queued per session, parallel across sessions). */
 	readonly claude: ClaudeJobs;
 	private modelRuntimePromise: Promise<ModelRuntime> | undefined;
 	/** Extra shared-tool providers (tasks, notes) registered by later modules. */
@@ -99,7 +99,9 @@ export class Hub {
 		this.addToolProvider((owner) => notesTools(this, owner));
 		this.addToolProvider((owner) => pastSessionTools(this, owner));
 		// Hub-only tools: act on the graph and delegate to Claude Code.
-		this.addToolProvider((owner) => (owner ? [] : [nodeCreateTool(this), claudeCodeTool(this), claudeJobsTool(this), ...lifecycleTools(this)]));
+		this.addToolProvider((owner) =>
+			owner ? [] : [nodeCreateTool(this), claudeCodeTool(this), ...(this.claude.harnesses.list.length > 1 ? [delegateTool(this)] : []), claudeJobsTool(this), ...lifecycleTools(this)],
+		);
 		this.rules = new RuleEngine(this.graph, () => this.tasks(), opts.rulePackDirs);
 		this.views = new TaskViews(this.graph, () => this.tasks());
 		// Rule triggers: completed tasks and property changes re-derive tasks of nodes with rule packs.

@@ -3,9 +3,9 @@
  * same everywhere: who speaks (role label + colour), tool activity (chips with their outcome),
  * replies of nodes (cards) and notices (lifecycle changes, command output, warnings).
  */
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import type { JobInfo } from "../api";
-import { cancelJob, fmtDuration, isActive, jobStatus, pulseOf, useTick } from "../jobs";
+import { cancelJob, canOpenJob, fmtDuration, isActive, jobStatus, pulseOf, useTick } from "../jobs";
 
 export type Role = "user" | "hub" | "node" | "claude";
 
@@ -35,10 +35,19 @@ export function Turn({ role, label, at, children, live, continued }: { role: Rol
 export type ToolState = "running" | "queued" | "ok" | "error" | "cancelled";
 
 /** A tool call of the speaker, with its outcome when known. */
-export function ToolChip({ label, state, ms, title }: { label: string; state: ToolState; ms?: number; title?: string }) {
+/** One tool call as a chip; with `onClick` (a delegation whose conversation can be opened) it is a button. */
+export function ToolChip({ label, state, ms, title, onClick }: { label: string; state: ToolState; ms?: number; title?: string; onClick?: () => void }) {
 	const icon = state === "running" ? "…" : state === "queued" ? "⋯" : state === "error" ? "✗" : state === "cancelled" ? "–" : "✓";
+	const t = title ?? (state === "error" ? "failed" : state === "running" ? "running" : ms !== undefined ? `done in ${(ms / 1000).toFixed(1)} s` : "done");
+	if (onClick)
+		return (
+			<button type="button" className={`chip chip-button tool-${state}`} title={t} onClick={onClick}>
+				<span className="chip-icon">{icon}</span>
+				{label}
+			</button>
+		);
 	return (
-		<span className={`chip tool-${state}`} title={title ?? (state === "error" ? "failed" : state === "running" ? "running" : ms !== undefined ? `done in ${(ms / 1000).toFixed(1)} s` : "done")}>
+		<span className={`chip tool-${state}`} title={t}>
 			<span className="chip-icon">{icon}</span>
 			{label}
 		</span>
@@ -69,23 +78,44 @@ export function Notice({ level = "info", title, at, children }: { level?: Notice
 }
 
 /**
- * The Claude Code pipeline above the composer: one quiet line per queued or running job, with its
- * place in the queue, its latest activity, and the one way to cancel it.
+ * The pipeline of delegated jobs above the composer (Claude Code and other harnesses): one quiet
+ * line per queued or running job, with its place in the queue, its latest activity, and the one way
+ * to cancel it. With `onOpenJob`, a row whose harness keeps transcripts opens the job's conversation.
  */
-export function JobDock({ jobs, onOpenNode, hideNode }: { jobs: JobInfo[]; onOpenNode?: (slug: string) => void; hideNode?: boolean }) {
+export function JobDock({ jobs, onOpenNode, onOpenJob, hideNode }: { jobs: JobInfo[]; onOpenNode?: (slug: string) => void; onOpenJob?: (job: JobInfo) => void; hideNode?: boolean }) {
 	const active = jobs.filter(isActive);
 	const now = useTick(active.some((j) => j.state === "running"));
 	if (!active.length) return null;
 	return (
-		<div className="job-dock" aria-label="Claude Code jobs">
+		<div className="job-dock" aria-label="Delegated jobs">
 			{active.map((j) => {
 				const p = pulseOf(j, now);
+				const label = j.harnessLabel ?? "Claude Code";
+				const open = onOpenJob && canOpenJob(j) ? () => onOpenJob(j) : undefined;
 				return (
-					<div key={j.id} className={`job job-${j.state}`}>
+					<div
+						key={j.id}
+						className={`job job-${j.state}${open ? " job-openable" : ""}`}
+						{...(open
+							? {
+									role: "button",
+									tabIndex: 0,
+									title: `Open the conversation of ${j.id} (${label})`,
+									onClick: open,
+									onKeyDown: (e: KeyboardEvent) => {
+										if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+											e.preventDefault();
+											open();
+										}
+									},
+								}
+							: {})}
+					>
 						<span className={`job-dot ${j.state}`} aria-hidden />
 						<span className="job-id">{j.id}</span>
+						{j.harness && j.harness !== "claude" && <span className="job-harness">{label}</span>}
 						{hideNode ? null : onOpenNode ? (
-							<button className="link job-node" onClick={() => onOpenNode(j.node)} title={`Open ${j.node}`}>
+							<button className="link job-node" onClick={(e) => (e.stopPropagation(), onOpenNode(j.node))} title={`Open ${j.node}`}>
 								{j.node}
 							</button>
 						) : (
@@ -96,11 +126,11 @@ export function JobDock({ jobs, onOpenNode, hideNode }: { jobs: JobInfo[]; onOpe
 							{p ? (j.activity ?? "working") : j.brief}
 						</span>
 						{p && (
-							<span className={`job-quiet${p.silent ? " silent" : ""}`} title="Time since Claude Code last sent anything">
+							<span className={`job-quiet${p.silent ? " silent" : ""}`} title={`Time since ${label} last sent anything`}>
 								{p.silent ? `quiet ${fmtDuration(p.quiet)}` : `${fmtDuration(p.quiet)} ago`}
 							</span>
 						)}
-						<button className="job-cancel" onClick={() => void cancelJob(j.id)} title={`Cancel ${j.id}`} aria-label={`Cancel ${j.id}`}>
+						<button className="job-cancel" onClick={(e) => (e.stopPropagation(), void cancelJob(j.id))} title={`Cancel ${j.id}`} aria-label={`Cancel ${j.id}`}>
 							×
 						</button>
 					</div>

@@ -20,7 +20,9 @@ keeps its own context and tools; the hub keeps a one-line summary of each of the
   sessions stay readable for that node.
 - **Routes your messages.** Without commands, the hub answers itself, asks a node and combines
   the replies, hands the conversation over to a node, or delegates a bigger coding job to Claude
-  Code in the project's folder, continuing that project's Claude Code session.
+  Code in the project's folder, continuing that project's Claude Code session. Claude Code is
+  one harness among others: any CLI coding agent (Codex, …) can be configured in
+  `~/.pi/hub/harnesses.json` ([docs/harnesses.md](docs/harnesses.md)).
 - **Creates sessions when needed.** Work that fits no node gets a new one; a folder that already
   has a node reuses it (or brings an archived one back) instead of creating a duplicate.
 - **Keeps summaries current.** After every node turn the hub did not watch (a question it sent, a
@@ -96,7 +98,8 @@ window further down is a nice extra built from the same code, not the main targe
 - **Chat panel** (**pi-one: Open chat**): the hub chat and every node's session. The hub's
   thinking stays hidden and tool use shows as short chips. You get Markdown with Mermaid diagrams
   and code, and the model and effort in the composer. Paths in the chat (`src/a.ts:12`) open in
-  the editor; Alt-click shows the file's git diff.
+  the editor; Alt-click shows the file's git diff. Clicking a delegated job (Claude Code or
+  another harness) opens that job's conversation in the node's Agents tab.
 - **Graph panel** (**pi-one: Open Graph View**): all nodes as a live graph. Clicking a node opens
   it in the chat panel.
 
@@ -115,8 +118,8 @@ Then run **pi-one: Open chat** from the command palette. It uses a running hubd 
 A standalone window (Tauri) with everything in one place:
 - the hub chat;
 - a graph view of all nodes (force layout or tree), and a tree in the sidebar;
-- node tabs with the node's session and its Claude Code sessions (read the transcript, continue
-  headless);
+- node tabs with the node's session and its Claude Code and other harness sessions (read the
+  transcript, continue headless);
 - the node's Markdown files in a WYSIWYG editor (images, Mermaid diagrams, math);
 - the session management changes, with undo.
 

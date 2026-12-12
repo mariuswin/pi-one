@@ -6,47 +6,14 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { NodeAccess } from "../policy/access.ts";
+import type { HarnessEvent, HarnessRunOptions, HarnessRunResult, PermissionMode } from "../harness/types.ts";
 import { killGroup, SANDBOX_MISSING, spawnSandboxed } from "../policy/sandbox.ts";
 
-export type ClaudePermissionMode = "auto" | "acceptEdits" | "plan";
-
-export interface ClaudeRunOptions {
-	prompt: string;
-	cwd: string;
-	access: NodeAccess;
-	/** Session to continue (`--resume`). */
-	resume?: string;
-	model?: string;
-	permissionMode?: ClaudePermissionMode;
-	signal?: AbortSignal;
-	onEvent?: (e: ClaudeEvent) => void;
-	/** Command to run instead of `claude` (tests). */
-	bin?: string;
-}
-
-/**
- * Events of a run. `tool` is a complete tool call (with its argument summary); `tool_start` comes
- * earlier, as soon as Claude Code begins a tool call (partial messages); `tool_done` when its result
- * is back; `activity` for any other sign of life (a streamed text chunk, a status line).
- */
-export type ClaudeEvent =
-	| { type: "init"; sessionId: string; model?: string }
-	| { type: "text"; text: string }
-	| { type: "tool"; name: string; detail?: string }
-	| { type: "tool_start"; name: string }
-	| { type: "tool_done" }
-	| { type: "activity"; writing: boolean };
-
-export interface ClaudeRunResult {
-	text: string;
-	sessionId?: string;
-	isError: boolean;
-	costUsd?: number;
-	tools: string[];
-	aborted: boolean;
-	stderr: string;
-}
+export type ClaudePermissionMode = PermissionMode;
+/** Claude Code's run options, events and result are the harness ones (core/harness/types.ts). */
+export type ClaudeRunOptions = HarnessRunOptions;
+export type ClaudeEvent = HarnessEvent;
+export type ClaudeRunResult = HarnessRunResult;
 
 let claudePath: string | null | undefined;
 const partialSupport = new Map<string, boolean>();

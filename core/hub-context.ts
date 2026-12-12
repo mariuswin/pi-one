@@ -35,12 +35,14 @@ export interface HubMapInput {
 	tasksNote?: string;
 	/** Recent changes of the automatic session management, one line each (newest first). */
 	changes?: string[];
-	/** Queued and running Claude Code jobs, one line each. */
+	/** Queued and running delegated jobs (Claude Code and other harnesses), one line each. */
 	jobs?: string[];
+	/** Harnesses besides Claude Code (docs/harnesses.md): "codex (Codex)". */
+	harnesses?: string[];
 }
 
 /** The hub's system-prompt section: map of all active nodes (L0), focus, ready tasks, vaults. */
-export function buildHubMap({ graph, focus, ready, vaults, tasksNote, changes = [], jobs = [] }: HubMapInput): string {
+export function buildHubMap({ graph, focus, ready, vaults, tasksNote, changes = [], jobs = [], harnesses = [] }: HubMapInput): string {
 	const tree = renderTree(graph, { focusId: focus?.id });
 	const archived = graph.listNodes({ status: "archived" }).filter((n) => !n.merged_into);
 	const out: string[] = [
@@ -57,6 +59,12 @@ export function buildHubMap({ graph, focus, ready, vaults, tasksNote, changes = 
 		"Follow-ups for the same work go to the same session (they queue and keep its context); independent work may use",
 		'session "new" to run in parallel. A finished job arrives as a message "[Claude Code result · cc-N …]": read it',
 		"critically and report to the user in a few lines. claude_jobs lists jobs and aborts one when the user asks.",
+		...(harnesses.length
+			? [
+					`Other coding agents (harnesses): ${harnesses.join(", ")}. When the user asks for one of them, use delegate with its harness id;`,
+					"its jobs work like Claude Code jobs (background, queued per session, result as a message).",
+				]
+			: []),
 		"Never pass content of private nodes to a non-private node or to claude_code. Do not pretend to have done work inside a node.",
 		"Sessions are managed automatically: nodes are merged, split, compacted into a fresh session, set dormant or archived",
 		"without asking. Nothing is deleted. Mention recent changes when they matter to the user; graph_changes lists them,",

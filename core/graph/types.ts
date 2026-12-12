@@ -91,7 +91,8 @@ export interface PathGrantRow {
 
 export interface SessionSourceRow {
 	path: string;
-	tool: "pi" | "claude";
+	/** "pi", "claude", or the id of a configured harness. */
+	tool: string;
 	session_id: string | null;
 	node_id: string;
 	cwd: string;

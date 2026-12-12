@@ -23,6 +23,8 @@ import { describeEvent } from "../core/lifecycle/lifecycle.ts";
 import { describeRepair, MODEL_CLASSES, RepairError, setPrivacy } from "../core/lifecycle/repair.ts";
 import { addProviderModel, CatalogError, catalogHas, discoverModels, PROVIDER_APIS, type ProviderInput, readCatalog, saveProvider } from "../core/runtime/catalog.ts";
 import { ProviderModelCache } from "../core/runtime/provider-models.ts";
+// Also lets readTranscript read the sessions of configured harnesses.
+import { loadHarnesses } from "../core/harness/registry.ts";
 import { loadModelClasses, RESOLVABLE_CLASSES, type ResolvableClass, setClassModel, setClassThinking, THINKING_LEVELS, type ThinkingLevel } from "../core/runtime/models.ts";
 import { lockHolder } from "../core/lock.ts";
 import { hubPaths } from "../core/paths.ts";
@@ -336,6 +338,14 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 				if (!src || !existsSync(src.path)) return send(res, 404, { error: "Unknown session." });
 				const info = src.tool === "claude" ? readClaudeSession(src.path)?.info : undefined;
 				return send(res, 200, { tool: src.tool, sessionId: src.session_id ?? info?.sessionId ?? null, lines: readTranscript(src.path, src.tool).slice(-600) });
+			}
+			case "GET /api/harnesses": {
+				// The coding agents jobs can run on (Claude Code and ~/.pi/hub/harnesses.json), for the node view.
+				const reg = loadHarnesses();
+				return send(res, 200, {
+					harnesses: reg.list.map((h) => ({ id: h.id, label: h.label, external: h.external, canResume: h.canResume, missing: h.available() ?? null })),
+					errors: reg.errors,
+				});
 			}
 			case "GET /api/settings":
 				return send(res, 200, readGuiSettings());

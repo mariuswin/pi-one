@@ -65,6 +65,8 @@ than `~/.pi/hub` goes into `piOne.hubDir` (a hubd the extension starts gets it a
 - File paths in the chat (in `code` or links) open in the editor beside the chat, at the line if
   there is one (`src/a.ts:12`). Relative paths belong to the open node's folder, else the
   workspace. **Alt-click** opens the git diff of the file (VS Code's "Open Changes").
+- Clicking a delegated job (in the job dock, its chip or its result card) opens the node's
+  Claude Code / Agents tab on that job's session, live while it runs.
 - Only one hub runs at a time. The desktop app and this panel can both be open; they show the
   same hub.
 

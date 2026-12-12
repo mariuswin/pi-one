@@ -1,6 +1,6 @@
-/** The Claude Code job list, as the hub last sent it (hubd replays it to pages that connect later). */
+/** The delegated job list (every harness), as the hub last sent it (hubd replays it to pages that connect later). */
 import { useEffect, useState } from "react";
-import { api, type JobInfo, onServer } from "./api";
+import { api, type HarnessInfo, type JobInfo, onServer } from "./api";
 
 let jobs: JobInfo[] = [];
 /**
@@ -99,3 +99,71 @@ export function busyNodes(list: JobInfo[]): { running: Set<string>; queued: Set<
 }
 
 export const cancelJob = (id: string) => api.command(`/claude-abort ${id}`);
+
+// ---------------------------------------------------------------- opening a job's conversation
+
+/** Whether a job's conversation can be opened: its harness keeps transcripts. */
+export const canOpenJob = (j: Pick<JobInfo, "transcripts" | "transcript">) => j.transcripts !== false || !!j.transcript;
+
+/** A request to show a job's conversation: the node view of `slug` opens its Agents tab on it. */
+export interface JobFocus {
+	slug: string;
+	harness: string;
+	sessionId?: string;
+	jobId: string;
+}
+
+let pendingFocus: JobFocus | undefined;
+const focusSubs = new Set<(f: JobFocus) => void>();
+
+/**
+ * Opens a job's conversation without leaving the GUI: opens its node (onOpenNode, whatever the
+ * shell does for that) and asks the node view to show the job's harness and session.
+ */
+export function openJob(j: Pick<JobInfo, "id" | "node" | "harness" | "sessionId">, onOpenNode: (slug: string) => void): void {
+	pendingFocus = { slug: j.node, harness: j.harness ?? "claude", sessionId: j.sessionId, jobId: j.id };
+	for (const s of focusSubs) s(pendingFocus);
+	onOpenNode(j.node);
+}
+
+/** The node view of `slug` takes job focus requests for it (one pending before it mounted, and later ones). */
+export function useJobFocus(slug: string, take: (f: JobFocus) => void): void {
+	useEffect(() => {
+		const sub = (f: JobFocus) => {
+			if (f.slug !== slug) return;
+			pendingFocus = undefined;
+			take(f);
+		};
+		if (pendingFocus) sub(pendingFocus);
+		focusSubs.add(sub);
+		return () => {
+			focusSubs.delete(sub);
+		};
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [slug]);
+}
+
+// ---------------------------------------------------------------- harnesses
+
+const CLAUDE_ONLY: HarnessInfo[] = [{ id: "claude", label: "Claude Code", external: true, canResume: true, missing: null }];
+let harnessList: Promise<HarnessInfo[]> | undefined;
+
+/** The harnesses jobs can run on (asked once per page; Claude Code alone if hubd cannot say). */
+export function useHarnesses(): HarnessInfo[] {
+	const [list, setList] = useState<HarnessInfo[]>(CLAUDE_ONLY);
+	useEffect(() => {
+		harnessList ??= api
+			.harnesses()
+			.then((r) => (r.harnesses.length ? r.harnesses : CLAUDE_ONLY))
+			.catch(() => {
+				harnessList = undefined;
+				return CLAUDE_ONLY;
+			});
+		let live = true;
+		void harnessList.then((l) => live && setList(l));
+		return () => {
+			live = false;
+		};
+	}, []);
+	return list;
+}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type ContentBlock, type HubMessage, type JobInfo, onServer, textOf } from "../api";
-import { fmtDuration, jobStatus, pulseOf, useJobs, useTick } from "../jobs";
+import { canOpenJob, fmtDuration, jobStatus, openJob, pulseOf, useJobs, useTick } from "../jobs";
 import { Composer } from "./Composer";
 import { JobDock, Notice, type NoticeLevel, ReplyCard, ToolChip, ToolRow, type ToolState, Turn } from "./ChatParts";
 import { Markdown } from "./Markdown";
@@ -19,6 +19,8 @@ export function describeTool(name: string, args: Record<string, unknown> = {}): 
 			return `created node "${s("title")}"`;
 		case "claude_code":
 			return `Claude Code in ${s("node")}`;
+		case "delegate":
+			return `${s("harness") || "agent"} in ${s("node")}`;
 		case "graph_undo":
 			return "undid a change";
 		case "node_restore":
@@ -186,7 +188,7 @@ export function HubChat({ onOpenNode }: { onOpenNode: (slug: string) => void }) 
 					await api.prompt(text, busy ? "followUp" : undefined);
 				}}
 				onStop={() => void api.abort()}
-				above={<JobDock jobs={jobs} onOpenNode={onOpenNode} />}
+				above={<JobDock jobs={jobs} onOpenNode={onOpenNode} onOpenJob={(j) => openJob(j, onOpenNode)} />}
 				extra={<ModelPicker hubModel={model} />}
 			/>
 		</div>
@@ -204,7 +206,7 @@ function ItemView({ it, running, jobs, onOpenNode }: { it: Item; running: Readon
 			) : null;
 		}
 		case "hub":
-			return <HubTurn ms={it.ms} running={running} jobs={jobs} />;
+			return <HubTurn ms={it.ms} running={running} jobs={jobs} onOpenNode={onOpenNode} />;
 		case "notice": {
 			const n = it.n;
 			return (
@@ -221,14 +223,14 @@ function ItemView({ it, running, jobs, onOpenNode }: { it: Item; running: Readon
 const BLANK = "\n\n";
 const toolCalls = (m: HubMessage) => (Array.isArray(m.content) ? (m.content as ContentBlock[]) : []).filter((b) => b.type === "toolCall");
 
-/** The job a claude_code call dispatched (from its tool result), with its live state when known. */
+/** The job a claude_code or delegate call dispatched (from its tool result), with its live state when known. */
 function jobOf(r: HubMessage | undefined, jobs: JobInfo[]): JobInfo | undefined {
 	const sent = r?.details?.job as JobInfo | undefined;
 	return sent ? (jobs.find((j) => j.id === sent.id) ?? sent) : undefined;
 }
 
 /** One hub turn: per assistant message its tool calls (outcome from pi's tool results, matched by id), then its text. */
-function HubTurn({ ms, running, jobs }: { ms: HubMessage[]; running: ReadonlySet<string>; jobs: JobInfo[] }) {
+function HubTurn({ ms, running, jobs, onOpenNode }: { ms: HubMessage[]; running: ReadonlySet<string>; jobs: JobInfo[]; onOpenNode: (slug: string) => void }) {
 	const results = new Map(ms.filter((m) => m.role === "toolResult" && m.toolCallId).map((m) => [m.toolCallId!, m]));
 	const shown = ms.filter((m) => m.role === "assistant" && (textOf(m.content) || toolCalls(m).length || m.stopReason === "error"));
 	// Chips of running jobs show their running time; tick only when this turn has one.
@@ -249,13 +251,24 @@ function HubTurn({ ms, running, jobs }: { ms: HubMessage[]; running: ReadonlySet
 									let state: ToolState = r ? (r.isError ? "error" : "ok") : c.id && running.has(c.id) ? "running" : "ok";
 									let label = describeTool(c.name ?? "tool", c.arguments);
 									// A delegation is acknowledged at once; the chip follows the job it started.
-									const job = c.name === "claude_code" && !r?.isError ? jobOf(r, jobs) : undefined;
+									const job = (c.name === "claude_code" || c.name === "delegate") && !r?.isError ? jobOf(r, jobs) : undefined;
 									if (job) {
 										const p = pulseOf(job, now);
 										label = `${label} · ${job.id} ${p ? `running ${fmtDuration(p.elapsed)}` : jobStatus(job)}`;
 										state = job.state === "running" ? "running" : job.state === "queued" ? "queued" : job.state === "done" ? "ok" : job.state === "aborted" ? "cancelled" : "error";
 									}
-									return <ToolChip key={j} label={label} state={state} ms={job ? undefined : r?.durationMs} title={job ? [job.brief, job.activity].filter(Boolean).join("\n") : undefined} />;
+									// Clicking the delegation opens the job's conversation.
+									const open = job && canOpenJob(job) ? () => openJob(job, onOpenNode) : undefined;
+									return (
+										<ToolChip
+											key={j}
+											label={label}
+											state={state}
+											ms={job ? undefined : r?.durationMs}
+											title={job ? [job.brief, job.activity, open ? "Click to open its conversation" : undefined].filter(Boolean).join("\n") : undefined}
+											onClick={open}
+										/>
+									);
 								})}
 							</ToolRow>
 						)}
@@ -285,7 +298,12 @@ function OtherMessage({ m, onOpenNode }: { m: HubMessage; onOpenNode: (slug: str
 		const cost = d?.costUsd !== undefined ? ` · $${d.costUsd.toFixed(2)}` : "";
 		const meta = d ? `${d.id} · ${jobStatus(d)} · ${d.tools} tool call${d.tools === 1 ? "" : "s"}${cost} · ${d.brief}` : "";
 		return (
-			<ReplyCard who={`Claude Code · ${d?.node ?? "?"}`} meta={meta} state={d?.state} onOpen={d ? () => onOpenNode(d.node) : undefined}>
+			<ReplyCard
+				who={`${d?.harnessLabel ?? "Claude Code"} · ${d?.node ?? "?"}`}
+				meta={meta}
+				state={d?.state}
+				onOpen={d ? (canOpenJob(d) ? () => openJob(d, onOpenNode) : () => onOpenNode(d.node)) : undefined}
+			>
 				<Markdown text={body} />
 			</ReplyCard>
 		);

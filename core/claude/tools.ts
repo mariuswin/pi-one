@@ -7,7 +7,7 @@ import { Type } from "typebox";
 import type { Hub } from "../hub.ts";
 import { ok, ToolRuleError } from "../tools.ts";
 import type { ClaudePermissionMode } from "./code.ts";
-import type { JobInfo } from "./jobs.ts";
+import type { JobInfo } from "../harness/jobs.ts";
 
 /** Hub tool: delegate work in a node's folder to Claude Code. Returns at once; the result comes later as a message. */
 export function claudeCodeTool(hub: Hub): ToolDefinition {
@@ -61,27 +61,60 @@ export function claudeCodeTool(hub: Hub): ToolDefinition {
 
 /** What the hub model reads after a dispatch. */
 export function ackText(job: JobInfo, ahead: JobInfo[], waitingForSlot: boolean, limit: number): string {
+	const label = job.harnessLabel ?? "Claude Code";
 	const session = job.sessionId ? `session ${job.sessionId.slice(0, 8)}` : "a new session";
 	let state: string;
 	if (job.state === "running") state = job.resumes && job.sessionId ? `running now, continuing ${session}` : "running now in a new session";
 	else if (ahead.length) {
 		const list = ahead.map((a) => `${a.id} ${a.state}`).join(", ");
-		state = `queued onto ${job.node}'s Claude Code ${job.sessionId ? session : "session"} behind ${ahead.length} job${ahead.length === 1 ? "" : "s"} (${list}); it starts when ${ahead.length === 1 ? "that one finishes" : "they finish"} and keeps their context`;
-	} else if (waitingForSlot) state = `waiting: ${limit} Claude Code jobs already run in parallel; it starts when one finishes`;
+		state = `queued onto ${job.node}'s ${label} ${job.sessionId ? session : "session"} behind ${ahead.length} job${ahead.length === 1 ? "" : "s"} (${list}); it starts when ${ahead.length === 1 ? "that one finishes" : "they finish"} and keeps their context`;
+	} else if (waitingForSlot) state = `waiting: ${limit} ${job.harness === "claude" || !job.harness ? "Claude Code" : "delegated"} jobs already run in parallel; it starts when one finishes`;
 	else state = job.state;
 	return (
-		`Dispatched ${job.id} to Claude Code in ${job.node}: ${state}. ` +
-		`Its answer arrives later as a message "[Claude Code result · ${job.id} …]". Do not wait for it: tell the user briefly and continue.`
+		`Dispatched ${job.id} to ${label} in ${job.node}: ${state}. ` +
+		`Its answer arrives later as a message "[${label} result · ${job.id} …]". Do not wait for it: tell the user briefly and continue.`
 	);
 }
 
-/** Hub tool: list Claude Code jobs, or abort one. */
+/**
+ * Hub tool: delegate to any configured harness (docs/harnesses.md), like claude_code does for
+ * Claude Code. Only offered when harnesses besides Claude Code are configured.
+ */
+export function delegateTool(hub: Hub): ToolDefinition {
+	const list = hub.claude.harnesses.list;
+	return {
+		name: "delegate",
+		label: "Delegate",
+		description:
+			"Delegate a task in a node's folder to a coding agent (harness), running headless and sandboxed like the node. " +
+			`Harnesses: ${list.map((h) => `${h.id} (${h.label}${h.external ? "" : ", local"}${h.canResume ? "" : ", no session resume"})`).join(", ")}. ` +
+			"Non-blocking like claude_code: returns the job id at once; the answer arrives later as a message \"[<harness> result · <job> …]\". " +
+			"Sessions, queueing and the private-node rule work as for claude_code (a local harness may work on private nodes).",
+		promptSnippet: "Delegate coding work in a node's folder to a configured coding agent (runs in the background)",
+		promptGuidelines: ["Use delegate when the user asks for a specific coding agent other than Claude Code; claude_code stays the default for Claude Code."],
+		parameters: Type.Object({
+			harness: StringEnum(list.map((h) => h.id) as [string, ...string[]], { description: "Which coding agent" }),
+			node: Type.String({ description: "Slug of the node whose folder the agent works in" }),
+			prompt: Type.String({ description: "The complete brief" }),
+			session: Type.Optional(Type.String({ description: '"continue" (default), "new", or a session id (first 8 characters suffice)' })),
+			model: Type.Optional(Type.String({ description: "Model for the agent (default: its own setting)" })),
+		}),
+		async execute(_id, params) {
+			const p = params as { harness: string; node: string; prompt: string; session?: string; model?: string };
+			const node = hub.graph.requireSlug(p.node);
+			const { job, ahead, waitingForSlot } = hub.claude.dispatch({ harness: p.harness, node, prompt: p.prompt, session: p.session, model: p.model, origin: "hub" });
+			return ok(ackText(hub.claude.info(job), ahead.map((j) => hub.claude.info(j)), waitingForSlot, hub.claude.maxParallel), { job: hub.claude.info(job) });
+		},
+	};
+}
+
+/** Hub tool: list delegated jobs (every harness), or abort one. */
 export function claudeJobsTool(hub: Hub): ToolDefinition {
 	return {
 		name: "claude_jobs",
-		label: "Claude Code jobs",
-		description: "List the Claude Code jobs (running, queued, recently finished), or abort a queued or running one with `abort` (a job id, or \"all\").",
-		promptSnippet: "List or abort Claude Code jobs",
+		label: "Delegated jobs",
+		description: "List the delegated jobs of Claude Code and the other harnesses (running, queued, recently finished), or abort a queued or running one with `abort` (a job id, or \"all\").",
+		promptSnippet: "List or abort delegated jobs (Claude Code and other harnesses)",
 		parameters: Type.Object({
 			abort: Type.Optional(Type.String({ description: 'Job id to abort, e.g. cc-3, or "all"' })),
 		}),
@@ -93,9 +126,9 @@ export function claudeJobsTool(hub: Hub): ToolDefinition {
 				return ok(abort === "all" ? `Aborted ${n} job${n === 1 ? "" : "s"}.` : `Aborted ${abort}.`);
 			}
 			const jobs = hub.claude.snapshot();
-			if (!jobs.length) return ok("No Claude Code jobs.");
+			if (!jobs.length) return ok("No delegated jobs.");
 			const line = (j: JobInfo) =>
-				`${j.id} · ${j.node} · ${j.state}${j.state === "queued" && j.after.length ? ` after ${j.after.at(-1)}` : ""} · session ${j.sessionId?.slice(0, 8) ?? "new"} · ${j.brief.slice(0, 80)}`;
+				`${j.id} · ${j.harness === "claude" ? "" : `${j.harnessLabel} · `}${j.node} · ${j.state}${j.state === "queued" && j.after.length ? ` after ${j.after.at(-1)}` : ""} · session ${j.sessionId?.slice(0, 8) ?? "new"} · ${j.brief.slice(0, 80)}`;
 			return ok(jobs.map(line).join("\n"), { jobs });
 		},
 	};

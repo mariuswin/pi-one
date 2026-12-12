@@ -493,7 +493,7 @@ export class GraphStore {
 			.prepare(
 				`INSERT INTO session_source (path, tool, session_id, node_id, cwd, title, first_prompt, started_at, updated_at, messages, adopted, imported_at)
 				 VALUES (:path, :tool, :session_id, :node_id, :cwd, :title, :first_prompt, :started_at, :updated_at, :messages, :adopted, :imported_at)
-				 ON CONFLICT (path) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, messages = excluded.messages`,
+				 ON CONFLICT (path) DO UPDATE SET title = excluded.title, session_id = COALESCE(excluded.session_id, session_id), updated_at = excluded.updated_at, messages = excluded.messages`,
 			)
 			.run({ ...row, imported_at: now() } as unknown as Row);
 	}

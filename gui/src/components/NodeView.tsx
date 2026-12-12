@@ -1,12 +1,13 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, type JobInfo, type NodeDetail, onServer, type TranscriptLine } from "../api";
-import { isActive, jobStatus, useJobs } from "../jobs";
+import { api, type HarnessInfo, type JobInfo, type NodeDetail, onServer, type SessionRef, type TranscriptLine } from "../api";
+import { isActive, type JobFocus, jobStatus, useHarnesses, useJobFocus, useJobs } from "../jobs";
 import { JobDock, LiveStrip, type Role, ToolChip, ToolRow, Turn } from "./ChatParts";
 import { Composer } from "./Composer";
 import { Markdown } from "./Markdown";
 import { ModelPicker } from "./ModelPicker";
 import { NewBelow, useStickToBottom } from "../stick";
 
+/** "claude": the Agents tab (Claude Code and the other harnesses; the name stays for saved state). */
 type Sub = "chat" | "claude" | "info";
 
 interface Live {
@@ -15,11 +16,17 @@ interface Live {
 	error?: string;
 }
 
-/** A node: its own conversation, its Claude Code sessions and jobs, and its details. Its Markdown files are in Docs. */
+/**
+ * A node: its own conversation, the sessions and jobs of its coding agents (Claude Code and other
+ * harnesses), and its details. Its Markdown files are in Docs. A job opened elsewhere (openJob in
+ * jobs.ts) switches to the Agents tab on that job's session.
+ */
 export function NodeView({ slug, onOpenNode }: { slug: string; onOpenNode: (slug: string) => void }) {
 	const [node, setNode] = useState<NodeDetail>();
 	const [error, setError] = useState<string>();
 	const [sub, setSub] = useState<Sub>("chat");
+	const [focus, setFocus] = useState<JobFocus>();
+	const harnesses = useHarnesses();
 
 	const reload = useCallback(() => {
 		api.node(slug)
@@ -29,6 +36,13 @@ export function NodeView({ slug, onOpenNode }: { slug: string; onOpenNode: (slug
 			})
 			.catch((e: Error) => setError(e.message));
 	}, [slug]);
+
+	// A job clicked in the hub chat (or a job list): show its conversation.
+	useJobFocus(slug, (f) => {
+		setSub("claude");
+		setFocus({ ...f });
+		reload();
+	});
 
 	useEffect(() => {
 		reload();
@@ -41,10 +55,12 @@ export function NodeView({ slug, onOpenNode }: { slug: string; onOpenNode: (slug
 
 	if (error) return <div className="error-bar">{error}</div>;
 	if (!node) return <div className="muted pad">Loading…</div>;
-	const claude = node.sessions.filter((s) => s.tool === "claude");
+	const agentSessions = node.sessions.filter((s) => s.tool !== "pi");
+	// Private nodes only get local harnesses (and show past agent sessions).
+	const usable = harnesses.filter((h) => !node.private || !h.external);
 	const tabs: [Sub, string][] = [
 		["chat", "Session"],
-		...(!node.private || claude.length ? [["claude", "Claude Code"] as [Sub, string]] : []),
+		...(usable.length || agentSessions.length ? [["claude", harnesses.length > 1 ? "Agents" : "Claude Code"] as [Sub, string]] : []),
 		["info", "Info"],
 	];
 
@@ -70,7 +86,7 @@ export function NodeView({ slug, onOpenNode }: { slug: string; onOpenNode: (slug
 				</div>
 			</div>
 			{sub === "chat" && <NodeChat node={node} reload={reload} />}
-			{sub === "claude" && <ClaudePanel node={node} reload={reload} onOpenNode={onOpenNode} />}
+			{sub === "claude" && <AgentPanel node={node} reload={reload} harnesses={harnesses} focus={focus} />}
 			{sub === "info" && <InfoPanel node={node} onOpenNode={onOpenNode} />}
 		</div>
 	);
@@ -184,21 +200,37 @@ function NodeChat({ node, reload }: { node: NodeDetail; reload: () => void }) {
 
 const NEW = "";
 
+/** How a session is selected: its id, or its file for a harness that reports none. */
+const keyOf = (s: SessionRef) => s.sessionId ?? s.path;
+
 /**
- * Claude Code in the node's folder: one session at a time in view (the newest by default, or a
- * new one), its transcript, and the jobs that run or wait in it. Briefs never block: they queue
- * behind the session's running job. Jobs are cancelled from the job list above the composer.
+ * A coding agent in the node's folder (Claude Code or another harness): one session at a time in
+ * view (the newest by default, a new one, or the one of a job opened from elsewhere), its
+ * transcript, and the jobs that run or wait in it. Briefs never block: they queue behind the
+ * session's running job. Jobs are cancelled from the job list above the composer; a row there
+ * shows that job's session.
  */
-function ClaudePanel({ node, reload, onOpenNode }: { node: NodeDetail; reload: () => void; onOpenNode: (slug: string) => void }) {
-	const sessions = node.sessions.filter((s) => s.tool === "claude");
-	const [selected, setSelected] = useState<string>(sessions[0]?.sessionId ?? NEW);
+function AgentPanel({ node, reload, harnesses, focus }: { node: NodeDetail; reload: () => void; harnesses: HarnessInfo[]; focus?: JobFocus }) {
+	const [harness, setHarness] = useState(focus?.harness ?? harnesses.find((h) => !node.private || !h.external)?.id ?? "claude");
+	const h: HarnessInfo = harnesses.find((x) => x.id === harness) ?? { id: harness, label: harness === "claude" ? "Claude Code" : harness, external: true, canResume: true, missing: null };
+	const sessions = useMemo(() => node.sessions.filter((s) => s.tool === harness), [node.sessions, harness]);
+	const [selected, setSelected] = useState<string>(focus?.sessionId ?? (focus ? NEW : sessions[0] ? keyOf(sessions[0]) : NEW));
 	const [lines, setLines] = useState<TranscriptLine[]>([]);
-	/** A job sent with "New session": the view follows it into the session it creates. */
-	const [follow, setFollow] = useState<string>();
+	/** A job whose session the view follows: sent with "New session", or opened from elsewhere before its session is listed. */
+	const [follow, setFollow] = useState<string | undefined>(focus?.jobId);
 	const [sent, setSent] = useState(0);
 	const all = useJobs();
-	const jobs = useMemo(() => all.filter((j) => j.node === node.slug), [all, node.slug]);
-	const path = sessions.find((s) => s.sessionId === selected)?.path;
+	const jobs = useMemo(() => all.filter((j) => j.node === node.slug && (j.harness ?? "claude") === harness), [all, node.slug, harness]);
+	const session = sessions.find((s) => keyOf(s) === selected);
+	const path = session?.path;
+
+	// A job opened from elsewhere (another click while this panel is open).
+	useEffect(() => {
+		if (!focus) return;
+		setHarness(focus.harness);
+		setSelected(focus.sessionId ?? NEW);
+		setFollow(focus.jobId);
+	}, [focus]);
 
 	const load = useCallback(() => {
 		if (!path) return setLines([]);
@@ -217,50 +249,89 @@ function ClaudePanel({ node, reload, onOpenNode }: { node: NodeDetail; reload: (
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [ended]);
 
+	// Follow a job into its session once the session is listed (by its id, or by its transcript file).
 	useEffect(() => {
 		const j = follow ? all.find((x) => x.id === follow) : undefined;
-		if (j?.sessionId && sessions.some((s) => s.sessionId === j.sessionId)) {
-			setSelected(j.sessionId);
+		if (!j) return;
+		const target = sessions.find((s) => (j.sessionId && s.sessionId === j.sessionId) || (j.transcript && s.path === j.transcript));
+		if (target) {
+			setSelected(keyOf(target));
 			setFollow(undefined);
-		}
+		} else if (j.transcript || j.sessionId) reload();
+		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [all, follow, sessions]);
 
-	if (node.private) return <div className="pad muted">This node is private: Claude Code (an external model) is not used for it.</div>;
-	const here = jobs.filter((j) => isActive(j) && (selected === NEW ? !j.sessionId || j.id === follow : j.sessionId === selected));
+	const picker =
+		harnesses.length > 1 ? (
+			<select
+				value={harness}
+				aria-label="Coding agent"
+				onChange={(e) => {
+					setHarness(e.target.value);
+					setSelected(NEW);
+					setFollow(undefined);
+				}}
+			>
+				{harnesses.map((x) => (
+					<option key={x.id} value={x.id} disabled={node.private && x.external}>
+						{x.label}
+						{x.missing ? " (not installed)" : ""}
+					</option>
+				))}
+			</select>
+		) : null;
+
+	if (node.private && h.external && !sessions.length)
+		return (
+			<div className="pad muted">
+				{picker}
+				<p>This node is private: {h.label} (an external model) is not used for it.</p>
+			</div>
+		);
+	const inSelected = (j: JobInfo) =>
+		selected === NEW ? (!j.sessionId && !(j.transcript && sessions.some((s) => s.path === j.transcript))) || j.id === follow : j.sessionId === selected || (!!path && j.transcript === path);
+	const here = jobs.filter((j) => isActive(j) && inSelected(j));
+	// Continue exactly the session in view; a harness without resume (or a session without id) starts a new one.
+	const target = selected === NEW || !h.canResume || !session?.sessionId ? "--new " : `--session ${session.sessionId} `;
+	const command = (t: string) => (harness === "claude" ? `/claude ${node.slug} ${target}${t}` : `/delegate ${harness} ${node.slug} ${target}${t}`);
 	return (
 		<div className="claude">
 			<div className="session-bar">
-				<select value={selected} onChange={(e) => setSelected(e.target.value)} aria-label="Claude Code session">
+				{picker}
+				<select value={selected} onChange={(e) => (setSelected(e.target.value), setFollow(undefined))} aria-label={`${h.label} session`}>
 					<option value={NEW}>New session</option>
+					{selected !== NEW && !session && <option value={selected}>session {selected.slice(0, 8)}…</option>}
 					{sessions.map((s) => (
-						<option key={s.path} value={s.sessionId ?? s.path}>
+						<option key={s.path} value={keyOf(s)}>
 							{(s.updated ?? "").slice(0, 16).replace("T", " ")} · {(s.title ?? "untitled").slice(0, 60)}
 						</option>
 					))}
 				</select>
+				{h.missing && <span className="muted small">{h.missing}</span>}
 			</div>
 			<div className="chat">
 				<Transcript
 					lines={lines}
-					resetKey={`${node.slug} ${selected}`}
+					resetKey={`${node.slug} ${harness} ${selected}`}
 					sent={sent}
-					who={{ role: "claude", label: "Claude Code" }}
-					empty={`Claude Code works headless in ${node.cwd ?? "the node folder"}, in the node's sandbox. Give it a brief.`}
+					who={{ role: "claude", label: h.label }}
+					empty={`${h.label} works headless in ${node.cwd ?? "the node folder"}, in the node's sandbox. Give it a brief.`}
 					tail={here.length ? here.map((j) => <JobTurns key={j.id} job={j} jobs={jobs} />) : undefined}
 				/>
 				<Composer
 					busy={false}
-					placeholder={selected === NEW ? "Brief for a new Claude Code session" : "Brief for Claude Code (queues behind a running job)"}
+					placeholder={target === "--new " ? `Brief for a new ${h.label} session` : `Brief for ${h.label} (queues behind a running job)`}
 					onSend={async (t) => {
 						setSent((n) => n + 1);
 						const before = new Set(all.map((j) => j.id));
-						await api.command(`/claude ${node.slug} ${selected === NEW ? "--new " : ""}${t}`);
-						if (selected === NEW) {
+						await api.command(command(t));
+						if (target === "--new ") {
 							// The new job shows up with the next job list; follow it into its session.
 							const wait = onServer((m) => {
 								if (m.type !== "gui" || m.event.type !== "jobs") return;
-								const j = m.event.jobs.find((x) => !before.has(x.id) && x.node === node.slug);
+								const j = m.event.jobs.find((x) => !before.has(x.id) && x.node === node.slug && (x.harness ?? "claude") === harness);
 								if (j) {
+									setSelected(NEW);
 									setFollow(j.id);
 									wait();
 								}
@@ -269,7 +340,16 @@ function ClaudePanel({ node, reload, onOpenNode }: { node: NodeDetail; reload: (
 						}
 					}}
 					onStop={() => undefined}
-					above={<JobDock jobs={jobs} hideNode />}
+					above={
+						<JobDock
+							jobs={jobs}
+							hideNode
+							onOpenJob={(j) => {
+								setSelected(j.sessionId ?? NEW);
+								setFollow(j.id);
+							}}
+						/>
+					}
 				/>
 			</div>
 		</div>
@@ -285,7 +365,7 @@ function JobTurns({ job, jobs }: { job: JobInfo; jobs: JobInfo[] }) {
 			<Turn role="user" label="Prompt">
 				<div className="user-text">{job.prompt ?? job.brief}</div>
 			</Turn>
-			<Turn role="claude" label="Claude Code" live={job.state === "running"}>
+			<Turn role="claude" label={job.harnessLabel ?? "Claude Code"} live={job.state === "running"}>
 				<LiveStrip job={job} jobs={jobs} />
 				{job.state === "running" && lines.length > 0 && <div className="job-progress">{lines.join("\n")}</div>}
 			</Turn>
@@ -355,7 +435,7 @@ function InfoPanel({ node, onOpenNode }: { node: NodeDetail; onOpenNode: (slug: 
 			{node.sessions.map((s) => (
 				<button key={s.path} className="row-button" onClick={() => api.transcript(s.path).then((t) => setPast({ title: s.title ?? s.path, tool: s.tool, lines: t.lines }))}>
 					<span>
-						{s.tool === "claude" ? "Claude Code" : "pi"} · {s.title ?? "untitled"}
+						{s.tool === "claude" ? "Claude Code" : s.tool === "pi" ? "pi" : s.tool} · {s.title ?? "untitled"}
 					</span>
 					<span className="muted small">
 						{(s.updated ?? "").slice(0, 10)} · {s.messages} msgs
@@ -376,7 +456,7 @@ function InfoPanel({ node, onOpenNode }: { node: NodeDetail; onOpenNode: (slug: 
 					<div className="modal-box wide" onClick={(e) => e.stopPropagation()}>
 						<div className="card-title">{past.title}</div>
 						<div className="modal-scroll">
-							<Transcript lines={past.lines} who={{ role: past.tool === "claude" ? "claude" : "node", label: past.tool === "claude" ? "Claude Code" : `◆ ${node.slug}` }} empty="Empty." />
+							<Transcript lines={past.lines} who={{ role: past.tool === "pi" ? "node" : "claude", label: past.tool === "pi" ? `◆ ${node.slug}` : past.tool === "claude" ? "Claude Code" : past.tool }} empty="Empty." />
 						</div>
 						<button onClick={() => setPast(undefined)}>Close</button>
 					</div>

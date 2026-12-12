@@ -12,7 +12,8 @@ import { privateByPath, tooBroad, within } from "../policy/access.ts";
 import { hubDir, readHubState } from "../paths.ts";
 import { NODE_MARKER } from "../runtime/runtime.ts";
 
-export type SessionTool = "pi" | "claude";
+/** "pi", "claude", or the id of a configured harness (core/harness). */
+export type SessionTool = "pi" | "claude" | (string & {});
 
 export interface FoundSession {
 	path: string;
@@ -189,8 +190,16 @@ export function scanClaudeSessions(dir = claudeProjectsDir()): FoundSession[] {
 	return out;
 }
 
+/** Reads the transcript of a configured harness's session; installed by core/harness/registry.ts. */
+let harnessReader: ((path: string, tool: string) => TranscriptLine[]) | undefined;
+export function setHarnessTranscriptReader(fn: (path: string, tool: string) => TranscriptLine[]): void {
+	harnessReader = fn;
+}
+
 export function readTranscript(path: string, tool: SessionTool): TranscriptLine[] {
-	return (tool === "pi" ? readPiSession(path) : readClaudeSession(path))?.lines ?? [];
+	if (tool === "pi") return readPiSession(path)?.lines ?? [];
+	if (tool === "claude") return readClaudeSession(path)?.lines ?? [];
+	return harnessReader?.(path, tool) ?? [];
 }
 
 // ------------------------------------------------------------------ plan

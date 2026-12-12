@@ -167,4 +167,27 @@ export const migrations: string[] = [
 	ALTER TABLE lifecycle_event_v5 RENAME TO lifecycle_event;
 	CREATE INDEX lifecycle_event_node ON lifecycle_event(node_id);
 	`,
+	// 6: sessions of configured harnesses (core/harness): tool is "pi", "claude" or a harness id.
+	// The CHECK constraint is rebuilt as in 4.
+	`
+	CREATE TABLE session_source_v6 (
+		path          TEXT PRIMARY KEY,
+		tool          TEXT NOT NULL CHECK (length(tool) BETWEEN 1 AND 32 AND tool NOT GLOB '*[^a-z0-9-]*'),
+		session_id    TEXT,
+		node_id       TEXT NOT NULL REFERENCES node(id),
+		cwd           TEXT NOT NULL,
+		title         TEXT,
+		first_prompt  TEXT,
+		started_at    TEXT,
+		updated_at    TEXT,
+		messages      INTEGER NOT NULL DEFAULT 0,
+		adopted       INTEGER NOT NULL DEFAULT 0,
+		imported_at   TEXT NOT NULL
+	);
+	INSERT INTO session_source_v6 SELECT path, tool, session_id, node_id, cwd, title, first_prompt, started_at,
+		updated_at, messages, adopted, imported_at FROM session_source;
+	DROP TABLE session_source;
+	ALTER TABLE session_source_v6 RENAME TO session_source;
+	CREATE INDEX session_source_node ON session_source(node_id);
+	`,
 ];

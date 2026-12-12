@@ -36,7 +36,7 @@ export function pastSessionTools(hub: Hub, owner: NodeRow | undefined): ToolDefi
 				if (p.session === undefined) {
 					return ok(
 						list
-							.map((s, i) => `${i + 1}. [${s.tool === "pi" ? "pi" : "Claude Code"}] ${s.updated_at?.slice(0, 10) ?? "?"} · ${s.messages} msgs · ${s.title ?? s.first_prompt ?? "(untitled)"}`)
+							.map((s, i) => `${i + 1}. [${s.tool === "pi" ? "pi" : s.tool === "claude" ? "Claude Code" : s.tool}] ${s.updated_at?.slice(0, 10) ?? "?"} · ${s.messages} msgs · ${s.title ?? s.first_prompt ?? "(untitled)"}`)
 							.join("\n"),
 					);
 				}

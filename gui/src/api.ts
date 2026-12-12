@@ -42,7 +42,8 @@ export interface TranscriptLine {
 
 export interface SessionRef {
 	path: string;
-	tool: "pi" | "claude";
+	/** "pi", "claude", or the id of a configured harness. */
+	tool: string;
 	sessionId: string | null;
 	title: string | null;
 	updated: string | null;
@@ -152,10 +153,27 @@ export interface UiRequest {
 	notifyType?: "info" | "warning" | "error";
 }
 
-/** A Claude Code job (core/claude/jobs.ts JobInfo). */
+/** A coding agent jobs run on (GET /api/harnesses). */
+export interface HarnessInfo {
+	id: string;
+	label: string;
+	external: boolean;
+	canResume: boolean;
+	/** Why it cannot run (not installed), or null. */
+	missing: string | null;
+}
+
+/** A delegated job of any harness (core/harness/jobs.ts JobInfo). */
 export interface JobInfo {
 	id: string;
 	node: string;
+	/** Harness id ("claude", "codex") and its name ("Claude Code"). */
+	harness: string;
+	harnessLabel: string;
+	/** Path of the session's conversation (for api.transcript) once there is one; without it the job cannot be opened. */
+	transcript?: string;
+	/** The harness keeps transcripts: the job's conversation can be opened. */
+	transcripts: boolean;
 	state: "queued" | "running" | "done" | "failed" | "aborted";
 	origin: "hub" | "gui";
 	sessionId?: string;
@@ -259,6 +277,7 @@ export const api = {
 	graph: () => call<Graph>("GET", "/api/graph"),
 	node: (slug: string) => call<NodeDetail>("GET", `/api/node?slug=${q(slug)}`),
 	nodeFiles: (slug: string) => call<{ root: string | null; files: { path: string; rel: string; mtime: string; size: number }[] }>("GET", `/api/node/files?slug=${q(slug)}`),
+	harnesses: () => call<{ harnesses: HarnessInfo[]; errors: string[] }>("GET", "/api/harnesses"),
 	transcript: (path: string) => call<{ tool: string; sessionId: string | null; lines: TranscriptLine[] }>("GET", `/api/transcript?path=${q(path)}`),
 	changes: () => call<Change[]>("GET", "/api/changes"),
 	settings: () => call<{ zoom: number }>("GET", "/api/settings"),

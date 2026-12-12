@@ -2164,3 +2164,33 @@ button.link:hover:not(:disabled) {
 	outline: 1px solid var(--accent);
 	outline-offset: 1px;
 }
+/* A job row whose conversation can be opened (click or Enter/Space) */
+.job-openable {
+	cursor: pointer;
+	border-radius: 6px;
+}
+.job-openable:hover {
+	background: var(--bg3);
+	color: var(--fg);
+}
+.job-openable:focus-visible {
+	outline: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+	outline-offset: -1px;
+}
+.job-harness {
+	font-size: 0.7143rem;
+	padding: 0 0.3571rem;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	white-space: nowrap;
+}
+/* A delegation chip in the hub chat that opens the job's conversation */
+button.chip-button {
+	cursor: pointer;
+	font: inherit;
+	font-family: var(--mono);
+	font-size: 0.7857rem;
+}
+button.chip-button:hover:not(:disabled) {
+	border-color: var(--accent);
+}

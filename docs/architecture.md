@@ -178,7 +178,8 @@ Hub only:
 | `node_create` | Create a node; private by default inside private folders. Returns the existing node of a folder, or restores an archived one. |
 | `graph_changes`, `graph_undo`, `node_restore` | Show and undo what the session management did; bring an archived node back. |
 | `claude_code` | Delegate to Claude Code as a background job (see below): `claude -p --output-format stream-json` in the node's folder, inside the node's sandbox plus `~/.claude` and `~/.claude.json` (its login and sessions). Returns at once with the job id and its state. `session`: `continue` (default), `new`, or a session id; `permission_mode` `auto` (default), `acceptEdits` or `plan`. Refused for private nodes. Every job is logged with session id and cost (never prompt or answer text). |
-| `claude_jobs` | List Claude Code jobs (running, queued, recently finished); `abort` a queued or running one. |
+| `delegate` | Only when `~/.pi/hub/harnesses.json` configures more harnesses than Claude Code: the same job for any harness (`harness`, `node`, `prompt`, `session`, `model`). See [harnesses.md](harnesses.md). |
+| `claude_jobs` | List delegated jobs of all harnesses (running, queued, recently finished); `abort` a queued or running one. |
 
 **One node turn at a time.** The node runtime runs at most one node turn in the whole graph
 (`NodeRuntime.busy`). While a node works, `node_send` to any other node fails with the rule
@@ -196,7 +197,13 @@ should hold it for minutes. `node_send` waits for the node's reply (one node tur
 `claude_code` does not wait at all. While a hub turn runs, the GUI sends further prompts as
 follow-ups of that turn, so the user is answered in order and quickly.
 
-**Claude Code delegation (`core/claude/jobs.ts`).**
+**Delegation to harnesses (`core/harness/`).** A harness is a coding agent the hub can start
+in a node's folder: Claude Code is built in (`core/harness/claude.ts`), more come from
+`~/.pi/hub/harnesses.json` as declaratively configured CLIs (`core/harness/cli.ts`: argv
+template with `{prompt}`, `{session}`, `{model}`, `{cwd}`, JSONL or text output rules, a
+transcript source). One job manager (`core/harness/jobs.ts`) runs all of them with the rules
+below; lanes are per node, harness and session, the slot limit is shared. Interface, config
+schema and an example: [harnesses.md](harnesses.md). The rules, described for Claude Code:
 
 - *Fire and acknowledge:* `claude_code` puts a job into a queue and returns at once with
   `cc-N` and its state: `running` (new or continued session), `queued` behind the job(s) of the
@@ -224,8 +231,14 @@ follow-ups of that turn, so the user is answered in order and quickly.
   removed; a running one gets its process group killed. The next job of the lane still runs and
   continues the session. Aborts the user made are reported to the hub as results; aborts the hub
   made are not.
-- *GUI jobs:* `/claude <slug> [--new] <brief>` (the node's Claude Code tab) queues the same way
-  but its result stays in the node's session (it does not enter the hub conversation).
+- *GUI jobs:* `/claude <slug> [--new | --session <id>] <brief>` and `/delegate <harness> <slug> …`
+  (the node's Claude Code / Agents tab) queue the same way but their result stays in the node's
+  session (it does not enter the hub conversation).
+- *Opening a job:* every job carries its transcript file (Claude Code: the session file once it
+  exists; configured harnesses: their own session file or a transcript pi-one records). Clicking
+  a job row in the job dock, the delegation chip or the result card opens the node's
+  Claude Code / Agents tab on that session. Harnesses with `"transcript": "none"` are not
+  clickable.
 - *Not persisted:* jobs live in the hub process. When the hub stops, running jobs are killed and
   queued ones are dropped; the Claude Code sessions themselves stay on disk.
 
@@ -471,10 +484,10 @@ Tauri window (gui/src-tauri) ──starts──▶ hubd (Node, hubd/) ──spaw
   `/api/transcript?path` (known session files only), `/api/changes`, `/api/file?path`,
   `/api/asset?path`, `/api/hub/messages`, `/api/hub/state`; `PUT /api/file?path`; `POST
   /api/hub/prompt`, `/api/hub/abort`, `/api/command` (a slash command), `/api/ui-response`,
-  `/api/pi/restart`; WebSocket `/ws` (pi events, dialogs, `graph` when graph.sqlite changes).
+  `/api/pi/restart`; `GET /api/harnesses` (configured harnesses, config errors); WebSocket `/ws` (pi events, dialogs, `graph` when graph.sqlite changes).
 - **GUI commands** (sent by the page, usable in any RPC session): `/ask <slug> <message>` runs a
   node turn in the background, `/claude <slug> [--new] <brief>` queues a Claude Code job in the
-  node's folder, `/claude-abort <job>` stops one, `/gui-open <slugs…>` marks the nodes open in
+  node's folder, `/delegate <harness> <slug> <brief>` one for another harness, `/claude-abort <job>` stops one, `/gui-open <slugs…>` marks the nodes open in
   tabs (protected from the session management, maintained when closed), `/abort-node` stops the
   node turn. Node output and the Claude Code job list (`jobs`, sent on every change and replayed
   by hubd to pages that connect later) reach the page as JSON lines on the widget key
@@ -531,7 +544,8 @@ core/          all logic; no imports from the TUI or the extension API
   notes/       vault detection, structure plans, search
   policy/      allowlist, guarded file tools, bubblewrap sandbox
   import/      /onboard: pi and Claude Code session import, past_sessions
-  claude/      claude_code and claude_jobs: Claude Code jobs (queue, lanes, result inbox) in the sandbox; node_create
+  harness/     harnesses (Claude Code, configured CLIs), the job manager (queue, lanes, result inbox) in the sandbox
+  claude/      claude_code, delegate and claude_jobs tools, the Claude Code runner and session reader; node_create
   lifecycle/   automatic session management, repairs (repair.ts) and their undo; graph_changes/graph_undo/node_restore
 extension/     the thin pi extension: commands, routing, rendering, GUI commands (gui.ts)
 hubd/          local server for the GUI: pi over RPC, API, file access
@@ -556,7 +570,7 @@ nix/, flake.nix  pinned bd and a dev shell
 | `node_rules` | Rule packs (and versions) pinned to a node and its descendants. |
 | `vault` | Notes vaults: path, owning notes node, default flag. |
 | `path_grant` | Paths granted to a node and its descendants (`ro`/`rw`). |
-| `session_source` | Past sessions per node: imported pi and Claude Code sessions, sessions rotated out by a compaction or taken over by a merge. `adopted = 1` marks the live one. `node.private` marks private nodes. |
+| `session_source` | Past sessions per node: imported pi and Claude Code sessions, sessions of configured harnesses (`tool` = harness id), sessions rotated out by a compaction or taken over by a merge. `adopted = 1` marks the live one. `node.private` marks private nodes. |
 | `lifecycle_event` | Every session management action (`dormant`, `archive`, `restore`, `merge`, `split`, `compact`) and every repair (`reparent`, `privacy`, `move_cwd`, `reassign`, `stale`) with reason, `auto` flag, undo data and `undone_at`. |
 | `meta` | Small key/value state (last semantic merge check). |
 

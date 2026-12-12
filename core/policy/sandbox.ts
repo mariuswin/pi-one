@@ -97,13 +97,14 @@ export function spawnSandboxed(
 	access: NodeAccess,
 	cwd: string,
 	argv: string[],
-	opts: { env?: NodeJS.ProcessEnv; extraRw?: string[]; stdin?: boolean } = {},
+	/** passEnv: variable names that pass the environment filter (a harness's configured env). */
+	opts: { env?: NodeJS.ProcessEnv; extraRw?: string[]; stdin?: boolean; passEnv?: string[] } = {},
 ): ChildProcess | undefined {
 	const bwrap = findBwrap();
 	if (!bwrap) return undefined;
 	// The session folder may be broader than the node folder (e.g. the home folder): run in the node folder then.
 	if (![...access.rw, ...access.ro].some((r) => within(real(cwd), r))) cwd = access.root;
-	const env = sandboxEnv({ ...process.env, ...opts.env }, access.policy.env);
+	const env = sandboxEnv({ ...process.env, ...opts.env }, [...(access.policy.env ?? []), ...(opts.passEnv ?? [])]);
 	env.HOME = homedir();
 	return spawn(bwrap, [...bwrapArgs(access, cwd, env, opts.extraRw), ...argv], {
 		stdio: [opts.stdin ? "pipe" : "ignore", "pipe", "pipe"],

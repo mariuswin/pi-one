@@ -4,8 +4,9 @@
  * (RPC forwards string widgets to the client; hubd decodes them).
  *
  * - /ask <slug> <message>          one node turn, reply stays in the node's session (not in the hub's)
- * - /claude <slug> [--new] <brief> a Claude Code job in the node's folder (queued like the claude_code tool's)
- * - /claude-abort <job id>         aborts a queued or running Claude Code job
+ * - /claude <slug> [--new | --session <id>] <brief>   a Claude Code job in the node's folder (queued like the claude_code tool's)
+ * - /delegate <harness> <slug> [--new | --session <id>] <brief>   the same for any harness (docs/harnesses.md)
+ * - /claude-abort <job id>         aborts a queued or running job of any harness
  * - /gui-open <slug> …             nodes open in GUI tabs: the session management leaves them alone
  * - /abort-node                    aborts the running node turn
  */
@@ -69,31 +70,52 @@ export function registerGuiCommands(pi: ExtensionAPI, st: HubState): void {
 		},
 	});
 
+	/** A job from the GUI: "<slug> [--new | --session <id>] <brief>" for the given harness. */
+	const dispatch = (harness: string, args: string, usage: string, ctx: ExtensionContext) => {
+		const hub = st.hub;
+		if (st.mode !== "hub" || !hub) return ctx.ui.notify("Only the hub can delegate.", "warning");
+		let [slug, rest] = splitFirst(args);
+		let session: string | undefined;
+		// Options may come before or after the slug.
+		const opts = () => {
+			for (;;) {
+				if (slug === "--new" || rest.startsWith("--new ")) {
+					session = "new";
+					if (slug === "--new") [slug, rest] = splitFirst(rest);
+					else rest = rest.slice(5).trim();
+				} else if (slug === "--session" || rest.startsWith("--session ")) {
+					if (slug === "--session") {
+						[session, rest] = splitFirst(rest);
+						[slug, rest] = splitFirst(rest);
+					} else [session, rest] = splitFirst(rest.slice(9));
+				} else return;
+			}
+		};
+		opts();
+		if (!slug || !rest) return ctx.ui.notify(`Usage: ${usage}`, "warning");
+		try {
+			hub.claude.dispatch({ harness, node: hub.graph.requireSlug(slug), prompt: rest, session, origin: "gui" });
+		} catch (e) {
+			ctx.ui.notify(`${hub.claude.harnesses.get(harness)?.label ?? harness}: ${(e as Error).message}`, "error");
+		}
+	};
+
 	pi.registerCommand("claude", {
-		description: "A Claude Code job in a node's folder: /claude <slug> [--new] <brief> (used by the GUI; queues behind the session's running job)",
+		description: "A Claude Code job in a node's folder: /claude <slug> [--new | --session <id>] <brief> (used by the GUI; queues behind the session's running job)",
+		handler: async (args, ctx) => dispatch("claude", args, "/claude <slug> [--new | --session <id>] <brief>", ctx),
+	});
+
+	pi.registerCommand("delegate", {
+		description: "A job of any harness in a node's folder: /delegate <harness> <slug> [--new | --session <id>] <brief> (used by the GUI)",
 		handler: async (args, ctx) => {
-			const hub = st.hub;
-			if (st.mode !== "hub" || !hub) return ctx.ui.notify("Only the hub can run Claude Code.", "warning");
-			let [slug, rest] = splitFirst(args);
-			let fresh = false;
-			if (slug === "--new") {
-				fresh = true;
-				[slug, rest] = splitFirst(rest);
-			} else if (rest.startsWith("--new")) {
-				fresh = true;
-				rest = rest.slice(5).trim();
-			}
-			if (!slug || !rest) return ctx.ui.notify("Usage: /claude <slug> [--new] <brief>", "warning");
-			try {
-				hub.claude.dispatch({ node: hub.graph.requireSlug(slug), prompt: rest, session: fresh ? "new" : undefined, origin: "gui" });
-			} catch (e) {
-				ctx.ui.notify(`Claude Code: ${(e as Error).message}`, "error");
-			}
+			const [harness, rest] = splitFirst(args);
+			if (!harness) return ctx.ui.notify("Usage: /delegate <harness> <slug> [--new | --session <id>] <brief>", "warning");
+			dispatch(harness, rest, "/delegate <harness> <slug> [--new | --session <id>] <brief>", ctx);
 		},
 	});
 
 	pi.registerCommand("claude-abort", {
-		description: "Abort a queued or running Claude Code job: /claude-abort <job id> (ids from the claude_jobs tool or the GUI)",
+		description: "Abort a queued or running delegated job (any harness): /claude-abort <job id> (ids from the claude_jobs tool or the GUI)",
 		handler: async (args, ctx) => {
 			const id = args.trim();
 			if (!st.hub?.claude.abort(id, "user")) ctx.ui.notify(`No queued or running job "${id}".`, "warning");
