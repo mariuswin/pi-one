@@ -5,7 +5,8 @@
 #           the window starts `node hubd/main.ts` there
 #   (this)  the Tauri 2 window (gui/src-tauri, `cargo build --release` as `npm run app:build`),
 #           wrapped with the WebKitGTK environment, PI_ONE_DIR, node and the GUI dist,
-#           plus a .desktop entry and hicolor icons so launchers find it.
+#           plus a .desktop entry and hicolor icons so launchers find it,
+#           and `pi-one-hubd`: hubd alone, without a window (the VS Code extension starts it).
 #
 # Hashes: after changing gui/package-lock.json or package-lock.json, set the matching hash to
 # lib.fakeHash, run `nix build .#pi-one-gui` and copy the hash nix prints.
@@ -31,6 +32,7 @@
   atk,
   librsvg,
   gsettings-desktop-schemas,
+  runtimeShell,
 }:
 
 let
@@ -83,7 +85,7 @@ let
       filter = path: _type: !(lib.hasPrefix (toString ../gui) path) && !(lib.hasPrefix (toString ../test) path);
     };
     nodejs = nodejs_24;
-    npmDepsHash = "sha256-S5dsArlBkSQgCSoh73HiP1dK7NfKADRw2DiCBrY0yE4=";
+    npmDepsHash = "sha256-FUyfCmWMwkIDPf/F5ihq9NjFIHYNRw+qbRK83olZOrA=";
     dontNpmBuild = true;
     # hubd imports the pi SDK, which is a dev/peer dependency of the extension package.
     dontNpmPrune = true;
@@ -147,6 +149,13 @@ rustPlatform.buildRustPackage {
   ];
 
   postInstall = ''
+    # hubd without the window, for the VS Code extension (and anyone who wants the browser GUI).
+    cat > $out/bin/pi-one-hubd <<EOF
+    #!${runtimeShell}
+    export PI_ONE_GUI_DIST="\''${PI_ONE_GUI_DIST:-${web}}"
+    exec ${nodejs_24}/bin/node --experimental-transform-types --no-warnings ${hub}/share/pi-one/hubd/main.ts "\$@"
+    EOF
+    chmod +x $out/bin/pi-one-hubd
     for s in 32 48 64 128 256 512; do
       d=$out/share/icons/hicolor/''${s}x''${s}/apps
       mkdir -p $d
