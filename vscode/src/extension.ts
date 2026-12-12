@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as vscode from "vscode";
 import { logTail, spawnFirst } from "./autostart.ts";
-import { chatHtml, hubDir, missingHtml, readHubdState, resolveChatPath, startCandidates } from "./hub.ts";
+import { chatHtml, hubDir, missingHtml, pageIsStale, readHubdState, resolveChatPath, startCandidates } from "./hub.ts";
 
 /** How long a started hubd may take to write hubd.json before the panel gives up. */
 const START_TIMEOUT_MS = 15_000;
@@ -18,7 +18,8 @@ const VIEW = "piOne.chat";
 /** Where 0.1–0.2 kept a hubd start link (with its token) from the removed Connect command. */
 const OLD_LINK_KEY = "piOne.startLink";
 
-type FromWebview = { type: "ready" } | { type: "retry" } | { type: "connection"; open: boolean } | { type: "openFile"; path: string; line?: number; diff?: boolean; cwd?: string | null };
+/** "ready" and "connection" carry the hub address the page was built with. */
+type FromWebview = { type: "ready"; base?: string; token?: string } | { type: "retry" } | { type: "connection"; open: boolean; base?: string; token?: string } | { type: "openFile"; path: string; line?: number; diff?: boolean; cwd?: string | null };
 
 let panel: vscode.WebviewPanel | undefined;
 /** What the panel shows now, so a changed hubd.json re-renders only when the address changed. */
@@ -133,6 +134,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
 		await vscode.window.showTextDocument(uri, { viewColumn: vscode.ViewColumn.Beside, preview: true, selection: new vscode.Range(line, 0, line, 0) });
 	};
 
+	let recheck: ReturnType<typeof setTimeout> | undefined;
 	const setup = (p: vscode.WebviewPanel) => {
 		panel = p;
 		shown = undefined;
@@ -149,9 +151,17 @@ export function activate(ctx: vscode.ExtensionContext): void {
 				if (start?.error) start = undefined;
 				void render(true);
 			}
-			// The chat lost hubd: if its process is gone (crashed, hubd.json left behind), this
-			// switches to "starting" and brings up a new one; a short drop just reconnects.
-			else if (m.type === "connection" && !m.open) setTimeout(() => void render(), 1000);
+			// A page that loads, or loses hubd, says which hub it was built for. If hubd.json now
+			// names another one (restart: new port or token) or none (crash: hubd.json left behind
+			// with a dead pid), the page is rebuilt: with the new address, or "starting" and a new
+			// hubd. A short drop of the same hub needs nothing: the page reconnects by itself.
+			else if (m.type === "ready" || (m.type === "connection" && !m.open)) {
+				const page = { base: m.base, token: m.token };
+				clearTimeout(recheck);
+				recheck = setTimeout(() => {
+					if (pageIsStale(page, readHubdState(dir()))) void render(true);
+				}, m.type === "ready" ? 0 : 500);
+			}
 			else if (m.type === "openFile" && typeof m.path === "string") void openFile(m);
 		});
 		void render(true);
@@ -189,6 +199,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
 		}
 	};
 	watchDir();
+	// Last line of defence if file events are missed: compare hubd.json with the panel every 5 s
+	// (a small file read and a pid check; renders only when the address changed).
+	const sweep = setInterval(() => panel && void render(), 5000);
 	const state = () => join(dir(), "hubd.json");
 	let polled = state();
 	watchFile(polled, { interval: 3000 }, changed);
@@ -206,6 +219,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
 				watcher?.close();
 				unwatchFile(polled);
 				clearTimeout(timer);
+				clearTimeout(recheck);
+				clearInterval(sweep);
 				if (start?.timer) clearInterval(start.timer);
 			},
 		},

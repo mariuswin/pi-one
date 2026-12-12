@@ -18,10 +18,17 @@ import { initZoom } from "./zoom";
 /** The VS Code webview API (acquireVsCodeApi may be called once per page). */
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): unknown; setState(s: unknown): void };
 
-export type HostMessage = { type: "openFile"; path: string; line?: number; diff?: boolean; cwd?: string | null } | { type: "ready" } | { type: "connection"; open: boolean };
+/** "ready" and "connection" carry the hub this page was built for, so the extension can tell a stale page. */
+export type HostMessage =
+	| { type: "openFile"; path: string; line?: number; diff?: boolean; cwd?: string | null }
+	| { type: "ready"; base?: string; token?: string }
+	| { type: "connection"; open: boolean; base?: string; token?: string }
+	| { type: "retry" };
+
 
 const vscode = typeof acquireVsCodeApi === "function" ? acquireVsCodeApi() : undefined;
 const root = document.getElementById("root")!;
+const page = { base: root.dataset.hub, token: root.dataset.token };
 configureApi({ base: root.dataset.hub ?? "", token: root.dataset.token });
 setHost(vscode && { openFile: (path, opts) => vscode.postMessage({ type: "openFile", path, ...opts } satisfies HostMessage) });
 
@@ -43,13 +50,13 @@ function WebviewApp() {
 		connect();
 		loadGraph();
 		loadState();
-		vscode?.postMessage({ type: "ready" } satisfies HostMessage);
+		vscode?.postMessage({ type: "ready", ...page } satisfies HostMessage);
 		return onServer((m) => {
 			if (m.type === "graph") loadGraph();
 			if (m.type === "connection") {
 				setOnline(m.open);
 				// Lets the extension check whether hubd is gone (and start a new one).
-				vscode?.postMessage({ type: "connection", open: m.open } satisfies HostMessage);
+				vscode?.postMessage({ type: "connection", open: m.open, ...page } satisfies HostMessage);
 				if (m.open) {
 					loadGraph();
 					loadState();
@@ -99,7 +106,12 @@ function WebviewApp() {
 			</header>
 			{(!online || !pi.running) && (
 				<div className="banner">
-					{!online ? "No connection to hubd. Is it running? (pi-one: Connect to hub)" : (pi.error ?? "The hub is not running.")}
+					{!online ? "No connection to hubd — reconnecting…" : (pi.error ?? "The hub is not running.")}
+					{!online && vscode && (
+						<button onClick={() => vscode.postMessage({ type: "retry" } satisfies HostMessage)} title="Look for the hub again (and start one if none runs)">
+							Retry
+						</button>
+					)}
 					{online && !pi.running && (
 						<button onClick={() => api.restartPi().then(loadState).catch((e: Error) => setPi({ running: false, error: e.message }))}>Start hub</button>
 					)}

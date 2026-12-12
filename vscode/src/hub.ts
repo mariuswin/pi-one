@@ -24,6 +24,15 @@ export function parseStartLink(link: string): HubAddress | undefined {
 	return { base: `${u.protocol}//${u.host}`, token };
 }
 
+/**
+ * Whether a chat page talks to the wrong hub: it reports the address it was built with, and hubd
+ * may have restarted since (new port or token) or be gone. Such a page is rebuilt, whatever the
+ * extension believes it last rendered.
+ */
+export function pageIsStale(page: { base?: string; token?: string }, hub: HubAddress | undefined): boolean {
+	return !hub || hub.base !== page.base || hub.token !== page.token;
+}
+
 export function hubDir(setting?: string): string {
 	const d = setting?.trim() || process.env.PI_HUB_DIR || join(homedir(), ".pi", "hub");
 	return d.startsWith("~/") ? join(homedir(), d.slice(2)) : d;

@@ -33,7 +33,8 @@ export function NodeView({ slug, onOpenNode }: { slug: string; onOpenNode: (slug
 	useEffect(() => {
 		reload();
 		return onServer((m) => {
-			if (m.type === "graph") reload();
+			// A reconnect (hubd back) clears a failed load ("Failed to fetch") as well.
+			if (m.type === "graph" || (m.type === "connection" && m.open)) reload();
 			if (m.type === "gui" && m.event.type === "done" && m.event.slug === slug) reload();
 		});
 	}, [reload, slug]);

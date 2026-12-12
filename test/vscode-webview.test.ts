@@ -9,7 +9,7 @@ import { api, configureApi, socketUrl } from "../gui/src/api.ts";
 import { parsePathRef } from "../gui/src/host.ts";
 import { createHubd, isWebviewOrigin } from "../hubd/server.ts";
 import { cleanEnv, logTail, spawnFirst } from "../vscode/src/autostart.ts";
-import { chatHtml, missingHtml, parseStartLink, readHubdState, resolveChatPath, startCandidates } from "../vscode/src/hub.ts";
+import { chatHtml, missingHtml, pageIsStale, parseStartLink, readHubdState, resolveChatPath, startCandidates } from "../vscode/src/hub.ts";
 import { tempLayout } from "./helpers.ts";
 
 const WV = "vscode-webview://1abc2def3ghi";
@@ -139,6 +139,15 @@ describe("vscode extension helpers", () => {
 		expect(parseStartLink("http://evil.example:1/?token=abc")).toBeUndefined();
 		expect(parseStartLink("http://127.0.0.1:1/")).toBeUndefined();
 		expect(parseStartLink("nonsense")).toBeUndefined();
+	});
+
+	it("tells a chat page built for an old hub from a current one", () => {
+		const hub = { base: "http://127.0.0.1:5", token: "new" };
+		expect(pageIsStale({ base: "http://127.0.0.1:5", token: "new" }, hub)).toBe(false);
+		expect(pageIsStale({ base: "http://127.0.0.1:5", token: "old" }, hub)).toBe(true); // same port, restarted
+		expect(pageIsStale({ base: "http://127.0.0.1:4", token: "new" }, hub)).toBe(true); // new port
+		expect(pageIsStale({ base: "http://127.0.0.1:5", token: "new" }, undefined)).toBe(true); // hubd gone
+		expect(pageIsStale({}, hub)).toBe(true);
 	});
 
 	it("finds a running hubd through hubd.json and ignores a dead one", () => {
