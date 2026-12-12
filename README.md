@@ -82,11 +82,45 @@ headless in the node's sandbox.
 
 ## GUI
 
-A desktop window with the hub chat (the hub's thinking stays hidden; tool use shows as short
-chips), a graph view of all nodes (force layout or tree), a tree in the sidebar, node tabs with
-the node's session, its Claude Code sessions (read the transcript, continue headless), its
-Markdown files in a WYSIWYG editor (images, Mermaid diagrams, math) and the session management
-changes with undo.
+![pi-one in VSCodium: the node graph and a node's chat next to the editor](docs/images/vscode-graph-chat.png)
+
+*VSCodium with the graph panel and the chat of one node (demo data).*
+
+**The main way to use pi-one with a GUI is inside VS Code or VSCodium**, through the extension in
+[`vscode/`](vscode/README.md). That is where development goes first. The editor brings the file
+explorer, search, git and diffs; pi-one adds the chat and the node graph next to them. The desktop
+window further down is a nice extra built from the same code, not the main target.
+
+### In VS Code / VSCodium
+
+- **Chat panel** (**pi-one: Open chat**): the hub chat and every node's session. The hub's
+  thinking stays hidden and tool use shows as short chips. You get Markdown with Mermaid diagrams
+  and code, and the model and effort in the composer. Paths in the chat (`src/a.ts:12`) open in
+  the editor; Alt-click shows the file's git diff.
+- **Graph panel** (**pi-one: Open Graph View**): all nodes as a live graph. Clicking a node opens
+  it in the chat panel.
+
+Build and install it from a checkout:
+
+```sh
+npm run vscode:package                       # → vscode/pi-one.vsix (with Nix: nix develop -c npm run vscode:package)
+codium --install-extension vscode/pi-one.vsix   # or: code --install-extension …
+```
+
+Then run **pi-one: Open chat** from the command palette. It uses a running hubd or starts one
+(`pi-one-hubd`, a checkout, or the desktop app). Details: [vscode/README.md](vscode/README.md).
+
+### Desktop window (optional)
+
+A standalone window (Tauri) with everything in one place:
+- the hub chat;
+- a graph view of all nodes (force layout or tree), and a tree in the sidebar;
+- node tabs with the node's session and its Claude Code sessions (read the transcript, continue
+  headless);
+- the node's Markdown files in a WYSIWYG editor (images, Mermaid diagrams, math);
+- the session management changes, with undo.
+
+It is a nice extra for working without an editor. Features land in the VS Code extension first.
 
 From a checkout on Linux with Nix:
 
@@ -96,23 +130,11 @@ bin/pi-one-gui           # builds the web GUI and the window on first use, then 
 
 Without the native window: `npm run gui:build` once, then `npm run gui` opens it in your browser.
 Either way, a small local server (`hubd`, only on 127.0.0.1, with a session token) runs the hub as
-`pi --mode rpc`. Only one hub runs at a time: while the GUI is open, `pi` in a terminal says
-so instead of starting a second hub (and the other way round). `pi install` does not build the
-GUI; use a checkout for it.
+`pi --mode rpc`. The VS Code panels use the same server.
 
-### In VS Code / VSCodium
-
-The same chat also runs as a panel in VS Code or VSCodium, with the editor's file explorer,
-search and git around it. Paths in the chat (`src/a.ts:12`) open in the editor; Alt-click shows
-the file's git diff. Build and install it from a checkout:
-
-```sh
-npm run vscode:package                       # → vscode/pi-one.vsix (with Nix: nix develop -c npm run vscode:package)
-codium --install-extension vscode/pi-one.vsix   # or: code --install-extension …
-```
-
-Then run **pi-one: Open chat** from the command palette. It uses a running hubd or starts one
-(`pi-one-hubd`, a checkout, or the desktop app). Details: [vscode/README.md](vscode/README.md).
+Only one hub runs at a time: while a GUI is open, `pi` in a terminal says so instead of starting
+a second hub (and the other way round). `pi install` does not build the GUI; use a checkout
+for it.
 
 ## Security
 
@@ -154,8 +176,8 @@ Without it, everything uses the model selected in pi.
 - **Next:** a `with_secret` tool (keys from your keystore go straight into a command, the model
   only sees names) and GitHub tools on top of it; Claude Code sessions as focusable nodes; moving
   open tasks along when nodes merge; merge suggestions for project nodes in different folders.
-- **GUI, next:** Claude Code in terminal tabs, drag and drop in the graph and tree (move nodes,
-  merge by dropping one on another).
+- **GUI, next** (in the VS Code extension first): Claude Code in terminal tabs, drag and drop in
+  the graph and tree (move nodes, merge by dropping one on another).
 - **Later:** a daemon for laptop and server, Telegram, e-mail, scheduled jobs and self-extension.
 
 ## License

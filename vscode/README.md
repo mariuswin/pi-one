@@ -2,11 +2,17 @@
 
 The [pi-one](https://github.com/mariuswin/pi-one) chat (the hub and its nodes) and node graph in
 editor panels, so the file explorer, global search and git of VS Code sit right next to them. It is the same chat
-as the pi-one desktop GUI: messages, tool chips, Markdown with Mermaid diagrams and code, model
+as in the pi-one desktop window: messages, tool chips, Markdown with Mermaid diagrams and code, model
 class and effort, the hub's dialogs.
 
-The extension is thin: it finds the running `hubd` (pi-one's local server), opens a webview with
-the chat and opens the files the chat points at. The chat talks to hubd directly on 127.0.0.1.
+This extension is pi-one's main GUI and gets new features first; the desktop window
+(`bin/pi-one-gui`) is an optional extra built from the same code.
+
+![The graph panel and a node's chat in VSCodium](https://raw.githubusercontent.com/mariuswin/pi-one/main/docs/images/vscode-graph-chat.png)
+
+The extension is thin: it finds the running `hubd` (pi-one's local server), opens webviews with
+the chat and the graph, and opens the files the chat points at. The pages talk to hubd directly
+on 127.0.0.1.
 
 ## Build and install
 
