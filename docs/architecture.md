@@ -349,15 +349,24 @@ same recorded change as `pi-one-admin privacy <slug> --model-class C`, listed un
 undoable; private nodes show their private model instead) and the effort of the class the node or
 the hub runs on (written to `models.json`; for `private` also applied to the running hub at once).
 
-"models…" next to them opens the Models dialog: the provider and model of each class, picked from
-pi's catalog (`~/.pi/agent/models.json`), and that catalog's providers (add or edit name, base URL,
+The model name next to them opens the Models dialog at that class: the provider and model of each
+class, and the providers of pi's catalog (`~/.pi/agent/models.json`). A class's model list comes
+live from its provider: hubd resolves the provider's key reference itself, like pi does (`!command`
+output, `$NAME`), and asks the provider's models endpoint (`GET <base>/models` with a Bearer key for
+OpenAI-style APIs such as OpenAI and OpenRouter, `GET <base>/v1/models` with `x-api-key` for
+Anthropic, `models.list` with `x-goog-api-key` for Google). The key stays in hubd; errors carry only
+URL and status. Lists are cached per provider for 10 minutes (the reload button next to the select
+fetches again); without an endpoint (Azure, Bedrock, Vertex) or when the fetch fails the saved list
+from `models.json` is shown, marked "cached list". Picking a model the saved list does not have adds
+it to the provider in `models.json` first (pi runs only listed models of a custom provider). The
+dialog also edits the catalog's providers (add or edit name, base URL,
 API type, model IDs; "Fetch model list" asks `GET <baseUrl>/models` without a key and falls back to
 typing IDs). The key field takes only a *reference*: a `!command` that prints the key from your
 secret manager, or `$NAME`, or a dummy word for keyless local servers; a literal key is refused and
 an existing one is never sent to the GUI. hubd writes both files atomically (temp file + rename)
 after a copy to `<file>.before-gui-YYYYMMDD-HHMMSS` (the newest 20 are kept). Endpoints:
 `GET /api/models/catalog`, `PUT /api/models/class-model`, `PUT /api/models/provider`,
-`POST /api/models/discover`. pi loads its catalog once per process: node turns reload it when a
+`POST /api/models/discover`, `GET /api/models/provider-models?provider=P[&refresh=1]`. pi loads its catalog once per process: node turns reload it when a
 class names a model the registry does not know yet, but the hub itself (pi in RPC mode) sees a
 newly added provider only after a restart ("Start hub").
 

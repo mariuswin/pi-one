@@ -2,7 +2,8 @@
  * pi's provider catalog (~/.pi/agent/models.json: { providers: { name: { baseUrl, api, apiKey,
  * models: [{ id, … }] } } }) as the GUI sees and edits it.
  *
- * apiKey is never inspected or resolved here. The GUI only gets and sets *references*: a
+ * apiKey is never resolved here (provider-models.ts does that, inside hubd, to list a provider's
+ * models). The GUI only gets and sets *references*: a
  * `!command` (e.g. a secret-manager lookup, run by pi at request time), `$NAME` / `${NAME}`
  * environment interpolation, or a short dummy word for servers that ignore the key ("none",
  * "ollama"). A literal key already in the file is kept as is and reported only as "literal",
@@ -123,7 +124,7 @@ export interface ProviderInput {
 }
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
-const MODEL_ID = /^[^\s\u0000-\u001f]{1,200}$/;
+export const MODEL_ID = /^[^\s\u0000-\u001f]{1,200}$/;
 
 export function validateBaseUrl(s: unknown): string {
 	if (typeof s !== "string" || !s.trim()) throw new CatalogError("Base URL is missing.");
@@ -206,4 +207,30 @@ export async function discoverModels(baseUrl: string, opts: { fetch?: typeof fet
 	} catch {
 		return { ok: false, reason: `${url} did not return JSON; enter the model IDs by hand.` };
 	}
+}
+
+/** One provider as it is in the file, for hubd's own use (its key may be literal: never send it). */
+export function rawProvider(name: string, path = hubPaths.agentModels()): RawProvider | undefined {
+	const providers = readRaw(path).providers ?? {};
+	return Object.hasOwn(providers, name) ? (providers[name] ?? {}) : undefined;
+}
+
+/**
+ * Adds one model to a provider's list (pi runs only listed models of a custom provider), keeping
+ * everything else. No-op when it is listed already. Atomic write with a timestamped backup.
+ */
+export function addProviderModel(name: string, model: { id: string; name?: string; contextWindow?: number; maxTokens?: number }, path = hubPaths.agentModels()): { backup?: string } {
+	if (!MODEL_ID.test(model.id)) throw new CatalogError(`Model ID "${model.id.slice(0, 60)}" has spaces or control characters.`);
+	const raw = readRaw(path);
+	const providers = raw.providers ?? {};
+	if (!Object.hasOwn(providers, name)) throw new CatalogError(`No provider "${name}" in ${path}.`);
+	const p = (providers[name] ??= {});
+	const list = Array.isArray(p.models) ? (p.models as { id?: unknown }[]) : [];
+	if (list.some((m) => m?.id === model.id)) return {};
+	const entry: Record<string, unknown> = { id: model.id };
+	if (model.name && model.name !== model.id) entry.name = model.name;
+	if (model.contextWindow && model.contextWindow > 0) entry.contextWindow = model.contextWindow;
+	if (model.maxTokens && model.maxTokens > 0) entry.maxTokens = model.maxTokens;
+	p.models = [...list, entry];
+	return { backup: writeJsonWithBackup(path, raw) };
 }

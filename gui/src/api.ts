@@ -123,6 +123,16 @@ export interface ProviderInput {
 	create: boolean;
 }
 
+/** A provider's model list as hubd fetched it: live, or the saved list (models.json) as fallback. */
+export interface ProviderModels {
+	provider: string;
+	source: "live" | "saved" | "none";
+	models: { id: string; name?: string; contextWindow?: number; maxTokens?: number }[];
+	fetchedAt?: string;
+	error?: string;
+	fetchable: boolean;
+}
+
 export interface ModelsInfo {
 	classes: Partial<Record<ModelClassName | "private", { provider: string; model: string; thinking: string | null }>>;
 	levels: string[];
@@ -273,6 +283,8 @@ export const api = {
 	/** Adds (create: true) or edits a provider. apiKey is a reference (!command, $ENV) or omitted to keep the stored one. */
 	saveProvider: (p: ProviderInput) => call<CatalogInfo & CatalogWrite & { saved: string }>("PUT", "/api/models/provider", p),
 	/** Asks the provider's OpenAI-style /models endpoint (no key sent) for its model IDs. */
+	/** A provider's models, fetched live by hubd with the provider's key (cached there; refresh fetches again). */
+	providerModels: (provider: string, refresh = false) => call<ProviderModels>("GET", `/api/models/provider-models?provider=${q(provider)}${refresh ? "&refresh=1" : ""}`),
 	discoverModels: (baseUrl: string) => call<{ ok: true; models: string[] } | { ok: false; reason: string }>("POST", "/api/models/discover", { baseUrl }),
 };
 

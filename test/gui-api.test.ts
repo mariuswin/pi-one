@@ -24,11 +24,15 @@ describe("gui api client: models catalog", () => {
 		await api.assignClassModel("cheap", "redpill", "z-ai/glm-5.3");
 		await api.saveProvider({ name: "redpill", baseUrl: "https://x/v1", api: "openai-completions", apiKey: "$KEY", models: ["a"], create: false });
 		await api.discoverModels("https://x/v1");
+		await api.providerModels("red pill");
+		await api.providerModels("redpill", true);
 		expect(calls).toEqual([
 			{ path: "/api/models/catalog", method: "GET", body: undefined },
 			{ path: "/api/models/class-model", method: "PUT", body: { cls: "cheap", provider: "redpill", model: "z-ai/glm-5.3" } },
 			{ path: "/api/models/provider", method: "PUT", body: { name: "redpill", baseUrl: "https://x/v1", api: "openai-completions", apiKey: "$KEY", models: ["a"], create: false } },
 			{ path: "/api/models/discover", method: "POST", body: { baseUrl: "https://x/v1" } },
+			{ path: "/api/models/provider-models?provider=red%20pill", method: "GET", body: undefined },
+			{ path: "/api/models/provider-models?provider=redpill&refresh=1", method: "GET", body: undefined },
 		]);
 	});
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type CatalogInfo, type CatalogProvider, type ModelClassName } from "../api";
+import { api, type CatalogInfo, type CatalogProvider, type ModelClassName, type ProviderModels } from "../api";
 
 const CLASSES: (ModelClassName | "private")[] = ["strong", "medium", "cheap", "private"];
 
@@ -14,7 +14,9 @@ const CLASS_HINT: Record<string, string> = {
  * Models dialog: which provider and model each class runs on, and pi's providers (~/.pi/agent/
  * models.json). Every save is written atomically with a timestamped backup by hubd. API keys are
  * only ever references (a !command for the secret manager, or $ENV); the key itself is never
- * entered or shown here. `focusClass` (the class of the composer it was opened from) is marked
+ * entered or shown here. The model list of a provider is fetched live by hubd (with the provider's
+ * key, which stays in hubd), once per provider for all rows; the reload button fetches it again.
+ * `focusClass` (the class of the composer it was opened from) is marked
  * and gets the focus.
  */
 export function ModelSettings({ onClose, focusClass }: { onClose: () => void; focusClass?: ModelClassName | "private" }) {
@@ -29,6 +31,18 @@ export function ModelSettings({ onClose, focusClass }: { onClose: () => void; fo
 			.catch((e: Error) => setError(e.message));
 	}, []);
 	useEffect(load, [load]);
+
+	// Model lists by provider, shared by the class rows: one request per provider.
+	const [lists, setLists] = useState<Record<string, ListState>>({});
+	const asked = useRef(new Set<string>());
+	const fetchList = useCallback((provider: string, refresh = false) => {
+		if (!provider || (!refresh && asked.current.has(provider))) return;
+		asked.current.add(provider);
+		setLists((l) => ({ ...l, [provider]: { ...l[provider], loading: true, failed: undefined } }));
+		api.providerModels(provider, refresh)
+			.then((data) => setLists((l) => ({ ...l, [provider]: { loading: false, data } })))
+			.catch((e: Error) => setLists((l) => ({ ...l, [provider]: { loading: false, data: l[provider]?.data, failed: e.message } })));
+	}, []);
 
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => e.key === "Escape" && !editing && onClose();
@@ -61,7 +75,7 @@ export function ModelSettings({ onClose, focusClass }: { onClose: () => void; fo
 								<p className="muted small">Each node runs on a class; private nodes and the hub always run on private. A change applies from the next turn.</p>
 								<div className="ms-classes">
 									{CLASSES.map((c) => (
-										<ClassRow key={c} cls={c} info={info} focus={c === focusClass} onSaved={(r) => saved(r, `${c} → ${r.classes[c]?.provider}/${r.classes[c]?.model}.`)} onError={setError} />
+										<ClassRow key={c} cls={c} info={info} focus={c === focusClass} lists={lists} fetchList={fetchList} onSaved={(r) => saved(r, `${c} → ${r.classes[c]?.provider}/${r.classes[c]?.model}.`)} onError={setError} />
 									))}
 								</div>
 							</section>
@@ -121,7 +135,14 @@ function keyLabel(p: CatalogProvider): string {
 	}
 }
 
-function ClassRow({ cls, info, focus, onSaved, onError }: { cls: ModelClassName | "private"; info: CatalogInfo; focus?: boolean; onSaved: (r: CatalogInfo & { backup: string | null; note?: string }) => void; onError: (e: string) => void }) {
+/** A provider's list in the dialog: loading, the answer of hubd, or why hubd did not answer. */
+interface ListState {
+	loading: boolean;
+	data?: ProviderModels;
+	failed?: string;
+}
+
+function ClassRow({ cls, info, focus, lists, fetchList, onSaved, onError }: { cls: ModelClassName | "private"; info: CatalogInfo; focus?: boolean; lists: Record<string, ListState>; fetchList: (provider: string, refresh?: boolean) => void; onSaved: (r: CatalogInfo & { backup: string | null; note?: string }) => void; onError: (e: string) => void }) {
 	const cur = info.classes[cls];
 	const [provider, setProvider] = useState(cur?.provider ?? "");
 	useEffect(() => setProvider(cur?.provider ?? ""), [cur?.provider]);
@@ -135,9 +156,17 @@ function ClassRow({ cls, info, focus, onSaved, onError }: { cls: ModelClassName 
 		(selects[1] && !selects[1].disabled ? selects[1] : selects[0])?.focus();
 	}, [focus]);
 	const prov = info.providers.find((p) => p.name === provider);
-	const outside = info.outside.includes(cls);
+	useEffect(() => {
+		if (prov) fetchList(prov.name);
+	}, [prov, fetchList]);
+	const list = prov ? lists[prov.name] : undefined;
+	// Live list when there is one, else the saved list (models.json): hubd's fallback, or the
+	// catalog's while hubd has not answered.
+	const models = list?.data?.models ?? prov?.models ?? [];
+	const loading = !!list?.loading && !list.data;
 	// The class's current model is listed only while its provider is selected.
 	const modelValue = cur && cur.provider === provider ? cur.model : "";
+	const listed = models.some((m) => m.id === modelValue);
 	const pick = (model: string) => {
 		if (!model) return;
 		setBusy(true);
@@ -160,14 +189,61 @@ function ClassRow({ cls, info, focus, onSaved, onError }: { cls: ModelClassName 
 					</option>
 				))}
 			</select>
-			<select value={modelValue} aria-label={`Model for ${cls}`} disabled={busy || !prov} onChange={(e) => pick(e.target.value)}>
-				{(!modelValue || outside) && <option value={modelValue}>{modelValue ? `${modelValue} (not in catalog)` : "choose model…"}</option>}
-				{prov?.models.map((m) => (
-					<option key={m.id} value={m.id}>
-						{m.name ? `${m.name} (${m.id})` : m.id}
-					</option>
-				))}
-			</select>
+			<div className="ms-model">
+				<div className="ms-model-row">
+					<select value={modelValue} aria-label={`Model for ${cls}`} aria-busy={loading || undefined} disabled={busy || !prov} onChange={(e) => pick(e.target.value)}>
+						{(!modelValue || !listed || loading) && <option value={modelValue}>{!modelValue ? (loading ? "loading models…" : "choose model…") : listed || loading ? modelValue : `${modelValue} (not in the list)`}</option>}
+						{loading && modelValue && (
+							<option value="" disabled>
+								loading models…
+							</option>
+						)}
+						{!loading &&
+							models.map((m) => (
+								<option key={m.id} value={m.id}>
+									{m.name ? `${m.name} (${m.id})` : m.id}
+								</option>
+							))}
+					</select>
+					{prov && (
+						<button type="button" className={list?.loading ? "ms-reload loading" : "ms-reload"} aria-label={`Reload the model list of ${prov.name}`} title={`Fetch the model list of ${prov.name} again`} disabled={list?.loading} onClick={() => fetchList(prov.name, true)}>
+							<svg viewBox="0 0 16 16" aria-hidden="true">
+								<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+							</svg>
+						</button>
+					)}
+				</div>
+				{prov && <ListStatus list={list} onRetry={() => fetchList(prov.name, true)} />}
+			</div>
+		</div>
+	);
+}
+
+/** One line under the model select: loading, live, the saved list as fallback, or the error. */
+function ListStatus({ list, onRetry }: { list?: ListState; onRetry: () => void }) {
+	if (!list || (list.loading && !list.data)) return <div className="ms-list-status muted small">Loading models from the provider…</div>;
+	const retry = (
+		<button type="button" className="link-button" onClick={onRetry} disabled={list.loading}>
+			Retry
+		</button>
+	);
+	if (list.failed && !list.data)
+		return (
+			<div className="ms-list-status ms-error small" role="alert">
+				Could not load the model list: {list.failed} {retry}
+			</div>
+		);
+	const d = list.data as ProviderModels;
+	if (d.source === "live") return <div className="ms-list-status muted small" title={d.fetchedAt ? `Fetched ${new Date(d.fetchedAt).toLocaleString()}` : undefined}>{d.models.length} model{d.models.length === 1 ? "" : "s"} from the provider</div>;
+	if (d.source === "saved")
+		return (
+			<div className={d.fetchable ? "ms-list-status ms-warn small" : "ms-list-status muted small"} role={d.fetchable ? "alert" : undefined}>
+				<span className="ms-badge" title="The model list saved in ~/.pi/agent/models.json">cached list</span> {d.error} {d.fetchable && retry}
+			</div>
+		);
+	return (
+		<div className="ms-list-status ms-error small" role="alert">
+			No models: {d.error} {d.fetchable && retry}
 		</div>
 	);
 }
