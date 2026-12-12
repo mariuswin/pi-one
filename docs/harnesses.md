@@ -93,7 +93,7 @@ in the node's sandbox (bubblewrap), like Claude Code, with `stateDirs` writable.
 - **`claude_code`** stays as it was. **`delegate`** sends a brief to any configured harness
   (`harness`, `node`, `prompt`, `session`). **`claude_jobs`** lists and aborts the jobs of every
   harness. Results come back as `[<Label> result · <job> …]` messages.
-- **GUI commands:** `/claude` is unchanged. `/delegate <harness> <slug> [--new] <brief>` is the
+- **GUI commands:** `/claude` is unchanged. `/delegate <harness> <slug> [--new | --session <id>] [--worktree] <brief>` is the
   same for any harness, and `/claude-abort` aborts any job.
 - **Clicking a job row** opens that job's conversation: in the job list above a composer, on the
   delegation chip in the hub chat, and on its result card. It opens the node's **Agents** tab
@@ -101,3 +101,32 @@ in the node's sandbox (bubblewrap), like Claude Code, with `stateDirs` writable.
   running job's live activity, and a composer that continues the session. A job without a
   transcript (`"transcript": "none"`, or before Claude Code has written its session file) is not
   clickable.
+
+## Worktrees
+
+A lane can run in its own git worktree, so parallel jobs on one node never write over each
+other's files (`core/harness/worktree.ts`).
+
+- **Asking for one:** `worktree: true` on `claude_code` or `delegate`, `--worktree` on `/claude`
+  and `/delegate`, or "own worktree" in the Agents tab when starting a new session. It always
+  starts a new session.
+- **Where:** `git worktree add -b pi-one/<node>/<job>-<time>` from the repository's committed
+  `HEAD`, checked out under `~/.pi/hub/worktrees/<node>/<job>-<time>`, with a JSON file beside it
+  (repository, branch, base commit). When the node's folder is a sub-folder of its repository,
+  the agent works in the same sub-folder of the worktree. Uncommitted changes in the node's
+  folder are not in the worktree; the acknowledgement says so.
+- **Sandbox:** the job sees the worktree read-write instead of the node's folder (which it does
+  not see at all), plus the repository's git directory, so it can commit to its branch. The
+  hub's own git calls run with hooks switched off.
+- **Sessions:** a worktree session keeps its worktree. It is continued by its session id (the job
+  then runs in the same worktree); `"continue"` stays in the node's own folder and never enters
+  a worktree. A node-folder session cannot be moved into a worktree.
+- **Results:** the result message names the worktree, the commits on its branch and the
+  uncommitted files, and how to merge (`git merge <branch>` in the repository). Merging is left
+  to the user, or to the hub when asked.
+- **Cleanup:** `claude_jobs(worktrees: true)` lists the worktrees (also from earlier hub runs);
+  `claude_jobs(remove_worktree: <name, branch or job id>)` removes one. Uncommitted changes need
+  `force`. The branch is deleted only when it has no commits; otherwise it stays for merging.
+  A worktree with a running job cannot be removed.
+- **GUI:** jobs in a worktree show a "⑂ worktree" badge, and worktree sessions are marked in the
+  Agents tab's session list.

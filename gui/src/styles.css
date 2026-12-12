@@ -2177,7 +2177,8 @@ button.link:hover:not(:disabled) {
 	outline: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
 	outline-offset: -1px;
 }
-.job-harness {
+.job-harness,
+.job-worktree {
 	font-size: 0.7143rem;
 	padding: 0 0.3571rem;
 	border: 1px solid var(--line);

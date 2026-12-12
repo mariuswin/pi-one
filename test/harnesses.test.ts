@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -202,5 +203,115 @@ describe("hubd: harness list", () => {
 		expect(body.harnesses.map((h) => h.id)).toEqual(["claude", "codex"]);
 		expect(body.harnesses[1]).toMatchObject({ label: "Codex", canResume: false, missing: expect.stringMatching(/not installed/) });
 		expect(body.errors.join()).toMatch(/harness "bad"/);
+	});
+});
+
+/** A fake agent that counts sessions in its own folder, notes its arguments where it works, and commits when asked. */
+const FAKE_GIT = `#!/usr/bin/env bash
+DIR=$(dirname "$0")
+echo "$*" >> "$PWD/.agent-args"
+if [ "$1" = "resume" ]; then SID=$2; P=$3; else echo x >> "$DIR/count"; SID=s-$(wc -l < "$DIR/count" | tr -d ' '); P=$1; fi
+if [ "$P" = "commit" ]; then echo done > done.txt && git add done.txt && git commit -qm "agent work" || exit 4; fi
+echo '{"type":"thread.started","thread_id":"'$SID'"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok in '$PWD'"}}'
+`;
+
+describe.skipIf(!findBwrap())("worktrees for delegated jobs", () => {
+	it("runs a lane in its own checkout and branch, continues it there, lists and removes it", async () => {
+		const l = tempLayout();
+		const binDir = join(l.root, "agent-bin");
+		mkdirSync(binDir, { recursive: true });
+		const bin = join(binDir, "fake-agent");
+		writeFileSync(bin, FAKE_GIT);
+		chmodSync(bin, 0o755);
+		const repo = join(l.work, "proj");
+		const app = join(repo, "app");
+		mkdirSync(app, { recursive: true });
+		const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...ID } }).trim();
+		const ID = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
+		git(repo, "init", "-q", "-b", "main");
+		writeFileSync(join(app, "README.md"), "hi\n");
+		git(repo, "add", ".");
+		git(repo, "commit", "-qm", "init");
+		writeFileSync(join(app, "local.txt"), "uncommitted\n");
+		const output = {
+			session: [{ match: { type: "thread.started" }, path: "thread_id" }],
+			text: [{ match: { type: "item.completed" }, path: "item.text" }],
+		};
+		writeFileSync(
+			join(l.hub, "harnesses.json"),
+			JSON.stringify({ harnesses: { wt: { label: "WT", command: [bin, "{prompt}"], resumeCommand: [bin, "resume", "{session}", "{prompt}"], stateDirs: [binDir], env: ID, output } } }),
+		);
+		const oldHome = process.env.HOME;
+		process.env.HOME = join(l.root, "home");
+		mkdirSync(process.env.HOME, { recursive: true });
+		try {
+			const { modelRuntime } = await fauxRuntime(l.agent);
+			const hub = new Hub({ modelRuntime: async () => modelRuntime, fallbackModel: () => undefined, isHubExtension: () => false, withRuntime: false, graphPath: ":memory:" });
+			const tool = (name: string) => hub.sharedTools(undefined).find((t) => t.name === name)!;
+			const run = async (name: string, params: object) =>
+				((await tool(name).execute("1", params, undefined, undefined, {} as never)).content[0] as { text: string }).text;
+			const finishedJobs = (n: number) =>
+				new Promise<HarnessJob[]>((r) => {
+					const got: HarnessJob[] = [];
+					const on = (j: HarnessJob) => {
+						got.push(j);
+						if (got.length === n) (hub.claude.events.off("finished", on), r(got));
+					};
+					hub.claude.events.on("finished", on);
+				});
+			await run("node_create", { title: "App", cwd: app });
+
+			// Two parallel jobs, each in its own worktree; the node's folder stays as it is.
+			let done = finishedJobs(2);
+			const ack = await run("delegate", { harness: "wt", node: "app", prompt: "commit", worktree: true });
+			expect(ack).toMatch(/It works in worktree .*worktrees\/app\/wt-1-\w+ on branch pi-one\/app\/wt-1-\w+ \(from the committed HEAD/);
+			await run("delegate", { harness: "wt", node: "app", prompt: "plain", worktree: true });
+			const [a, b] = (await done).sort((x, y) => x.seq - y.seq);
+			expect([a!.state, b!.state]).toEqual(["done", "done"]);
+			expect(a!.worktree!.path).not.toBe(b!.worktree!.path);
+			expect(a!.cwd).toBe(join(a!.worktree!.path, "app"));
+			expect(a!.text).toBe(`ok in ${a!.worktree!.cwd}`);
+			expect(existsSync(join(app, ".agent-args"))).toBe(false);
+			expect(existsSync(join(a!.worktree!.cwd, "local.txt"))).toBe(false);
+			// The commit went to the job's branch (the sandbox could write the repository's git directory).
+			expect(git(repo, "log", "--format=%s", a!.worktree!.branch)).toBe("agent work\ninit");
+			expect(git(repo, "log", "--format=%s", "main")).toBe("init");
+			expect(resultMessage(a!)).toMatch(/In worktree .*: 1 commit on branch pi-one\/app\/wt-1-\w+, 1 uncommitted file \(from \w{8}; merge into .*proj with `git merge pi-one\/app\/wt-1-\w+`\)/);
+			expect(hub.claude.info(a!).worktree).toEqual({ path: a!.worktree!.path, cwd: a!.worktree!.cwd, branch: a!.worktree!.branch });
+
+			// The session id continues in its worktree; "continue" stays in the node's folder.
+			done = finishedJobs(2);
+			await run("delegate", { harness: "wt", node: "app", prompt: "again", session: a!.sessionId });
+			await run("delegate", { harness: "wt", node: "app", prompt: "main" });
+			const [c, d] = (await done).sort((x, y) => x.seq - y.seq);
+			expect(c!.worktree?.path).toBe(a!.worktree!.path);
+			expect(c!.resumed).toBe(true);
+			expect(readFileSync(join(a!.worktree!.cwd, ".agent-args"), "utf8")).toBe(`commit\nresume ${a!.sessionId} again\n`);
+			expect(d!.worktree).toBeUndefined();
+			expect(d!.cwd).toBe(app);
+			expect(readFileSync(join(app, ".agent-args"), "utf8")).toBe("main\n");
+			// A worktree needs a new session; a session of the node's folder cannot move into one.
+			await expect(run("delegate", { harness: "wt", node: "app", prompt: "x", session: d!.sessionId, worktree: true })).rejects.toThrow(/works in the node's folder/);
+
+			// Listing and removing.
+			expect(await run("claude_jobs", { worktrees: true })).toMatch(/wt-2-\w+ · app · worktree .*0 commits.*\n.*wt-1-\w+ · app · worktree .*1 commit on/);
+			await expect(run("claude_jobs", { remove_worktree: a!.worktree!.name })).rejects.toThrow(/uncommitted file/);
+			expect(await run("claude_jobs", { remove_worktree: a!.worktree!.name, force: true })).toMatch(/Removed worktree wt-1-\w+; branch pi-one\/app\/wt-1-\w+ kept \(1 commit\)/);
+			expect(await run("claude_jobs", { remove_worktree: b!.worktree!.branch, force: true })).toMatch(/branch .* deleted \(no commits\)/);
+			expect(existsSync(a!.worktree!.path)).toBe(false);
+			expect(git(repo, "branch", "--list", "pi-one/*").split("\n")).toHaveLength(1);
+			expect(await run("claude_jobs", { worktrees: true })).toBe("No worktrees.");
+			await expect(run("delegate", { harness: "wt", node: "app", prompt: "x", session: a!.sessionId })).rejects.toThrow(/has been removed/);
+
+			// Not a repository: no worktree.
+			const plain = join(l.work, "plain");
+			mkdirSync(plain);
+			await run("node_create", { title: "Plain", cwd: plain });
+			await expect(run("delegate", { harness: "wt", node: "plain", prompt: "x", worktree: true })).rejects.toThrow(/not in a git repository/);
+			await hub.dispose();
+		} finally {
+			process.env.HOME = oldHome;
+		}
 	});
 });

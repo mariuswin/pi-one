@@ -25,6 +25,7 @@ import { addProviderModel, CatalogError, catalogHas, discoverModels, PROVIDER_AP
 import { ProviderModelCache } from "../core/runtime/provider-models.ts";
 // Also lets readTranscript read the sessions of configured harnesses.
 import { loadHarnesses } from "../core/harness/registry.ts";
+import { worktreeOf } from "../core/harness/worktree.ts";
 import { loadModelClasses, RESOLVABLE_CLASSES, type ResolvableClass, setClassModel, setClassThinking, THINKING_LEVELS, type ThinkingLevel } from "../core/runtime/models.ts";
 import { lockHolder } from "../core/lock.ts";
 import { hubPaths } from "../core/paths.ts";
@@ -196,7 +197,7 @@ function nodeJson(graph: GraphStore, slug: string) {
 		parent: n.parent_id ? graph.getNode(n.parent_id)?.slug : null,
 		children: graph.children(n.id).map((c) => c.slug),
 		transcript: live,
-		sessions: graph.sessionSources(n.id).map((s) => ({ path: s.path, tool: s.tool, sessionId: s.session_id ?? null, title: s.title ?? s.first_prompt, updated: s.updated_at, messages: s.messages, live: s.adopted === 1 })),
+		sessions: graph.sessionSources(n.id).map((s) => ({ path: s.path, tool: s.tool, sessionId: s.session_id ?? null, title: s.title ?? s.first_prompt, updated: s.updated_at, messages: s.messages, live: s.adopted === 1, ...(worktreeOf(s.cwd) ? { worktree: worktreeOf(s.cwd)!.branch } : {}) })),
 		changes: graph.lifecycleEvents({ nodeId: n.id, includeUndone: true, limit: 20 }).map((e) => ({ id: e.id, at: e.at, text: describeEvent(graph, e), undone: !!e.undone_at })),
 	};
 }

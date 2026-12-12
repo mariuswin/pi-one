@@ -49,6 +49,8 @@ export interface SessionRef {
 	updated: string | null;
 	messages: number;
 	live: boolean;
+	/** The session works in a git worktree of a delegated job: its branch. */
+	worktree?: string;
 }
 
 export interface Change {
@@ -174,6 +176,8 @@ export interface JobInfo {
 	transcript?: string;
 	/** The harness keeps transcripts: the job's conversation can be opened. */
 	transcripts: boolean;
+	/** The git worktree the job works in, instead of the node's folder. */
+	worktree?: { path: string; cwd: string; branch: string };
 	state: "queued" | "running" | "done" | "failed" | "aborted";
 	origin: "hub" | "gui";
 	sessionId?: string;
