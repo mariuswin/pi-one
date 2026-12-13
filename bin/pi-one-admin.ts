@@ -10,6 +10,8 @@
  * and reassign-sessions --match read session text, locally, and print ids and hit counts.
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { checkTaskSpec, taskBody } from "../core/tasks/standard.ts";
+import type { NewTask, Task, TaskOrigin } from "../core/tasks/types.ts";
 import { pathToFileURL } from "node:url";
 import { GraphStore } from "../core/graph/store.ts";
 import type { LifecycleEventRow, NodeRow } from "../core/graph/types.ts";
@@ -39,6 +41,8 @@ import { TaskService } from "../core/tasks/service.ts";
 export interface OwnerLabels {
 	ownedCount(slug: string): Promise<number>;
 	renameOwner(from: string, to: string): Promise<number>;
+	/** Only task-add needs it. */
+	add?(input: NewTask, origin?: TaskOrigin): Promise<Task>;
 }
 
 /** The hub's Beads database, or null when there is none yet (no tasks to hand over). */
@@ -71,6 +75,9 @@ const USAGE = `pi-one-admin — graph repairs (recorded, undoable)
   sessions [--json] [--all]             the sessions you can jump into: each node's own pi session
                                         and its Claude Code sessions, newest first (M-m J in Emacs);
                                         --all includes archived nodes
+  task-add <slug> --title T --goal G --done D [--done D …] [--context C] [--parent ID]
+           [--blocked-by ID …] [--due YYYY-MM-DD]
+                                        add a task in the pi-one task standard (docs/architecture.md#tasks)
   undo <change-id>                      revert a change made by this tool
 
 Patterns are case-insensitive regular expressions matched against whole words of the user and
@@ -99,7 +106,7 @@ export async function retryBusy<T>(fn: () => T, attempts = 8): Promise<T> {
 }
 
 /** Flags that take a value (repeatable ones collect all values). */
-const VALUED = new Set(["session", "match", "other", "kind", "model-class"]);
+const VALUED = new Set(["session", "match", "other", "kind", "model-class", "title", "goal", "done", "context", "parent", "blocked-by", "due"]);
 
 function flags(args: string[]) {
 	const positional: string[] = [];
@@ -325,6 +332,26 @@ export async function main(
 				else for (const j of list) io.out(`${j.node.padEnd(24)} ${j.tool.padEnd(6)} ${j.id.slice(0, 8)}  ${(j.updated ?? "").slice(0, 16).replace("T", " ")}${j.open ? `  (open: ${j.open})` : ""}  ${j.cwd}`);
 				return 0;
 			}
+			case "task-add": {
+				const [slug] = want(f.positional, 1, "task-add <slug> --title T --goal G --done D [--done D …] [--context C] [--parent ID] [--blocked-by ID …] [--due YYYY-MM-DD]");
+				const node = g.getBySlug(slug!);
+				if (!node) throw new RepairError(`No node with slug "${slug}".`);
+				const title = f.one("title") ?? "";
+				const spec = { goal: f.one("goal") ?? "", doneWhen: f.named.get("done") ?? [], context: f.one("context") };
+				try {
+					checkTaskSpec(title, spec);
+				} catch (e) {
+					throw new UsageError((e as Error).message);
+				}
+				const t = tasks();
+				if (!t?.add) throw new RepairError("No Beads database yet: start the hub once (it creates ~/.pi/hub/beads).");
+				const task = await t.add(
+					{ owner: node.slug, title: title.trim(), description: taskBody(spec), parent: f.one("parent"), blockedBy: f.named.get("blocked-by"), due: f.one("due") },
+					"user",
+				);
+				io.out(`Created ${task.id} ${task.title} (@${node.slug}${task.due ? `, due ${task.due}` : ""}${task.parent ? `, parent ${task.parent}` : ""})`);
+				return 0;
+			}
 			case "undo": {
 				const [id] = want(f.positional, 1, "undo <change-id>");
 				const ev = g.getLifecycleEvent(id!);
@@ -345,7 +372,7 @@ export async function main(
 				throw new UsageError(`Unknown command "${cmd}".\n\n${USAGE}`);
 		}
 	} catch (e) {
-		const known = e instanceof RepairError || e instanceof UsageError || (e as { name?: string }).name === "GraphError";
+		const known = e instanceof RepairError || e instanceof UsageError || ["GraphError", "TaskRuleError"].includes((e as { name?: string }).name ?? "");
 		io.err(known ? (e as Error).message : `Failed: ${(e as Error).message}`);
 		return e instanceof UsageError ? 2 : 1;
 	} finally {

@@ -261,6 +261,41 @@ goes through checks, and a rejected change returns the violated rule to the mode
 
 When a task is done and a task of **another** node becomes ready, the hub shows a notification.
 
+### The task standard
+
+Every task has the same shape (`core/tasks/standard.ts`), so any session, or you months later, can
+pick it up without the conversation it came from. `task_add` and `pi-one-admin task-add` refuse
+tasks without it:
+
+- **title**: imperative, the outcome in a few words (under 80 characters);
+- **goal**: one or two sentences, the outcome and why it matters, not the activity;
+- **done when**: checks someone else can verify (a command and its result, a test, a file, a
+  behaviour you see), never "the agent says it is done";
+- **context** (optional): constraints, decisions already made, pointers (files, nodes, sessions,
+  tasks, URLs).
+
+The description is stored as Markdown:
+
+```markdown
+Goal: Delegated coding jobs run as pi sessions.
+
+Done when:
+- [ ] a second job on the same lane continues the same pi session (test)
+- [ ] npm run check passes
+
+Context:
+core/harness/types.ts is the interface; claude.ts is the model to follow.
+```
+
+Structure lives in Beads, not in the text: the owner node (`node:<slug>`) is where the work
+happens, a parent groups tasks (done only when its children are), `blocked_by` orders them, a due
+date only for a real deadline. A brief for a delegated job uses the same three parts.
+
+```sh
+pi-one-admin task-add <slug> --title T --goal G --done D [--done D …] [--context C] \
+  [--parent ID] [--blocked-by ID …] [--due YYYY-MM-DD]
+```
+
 ### Markdown view
 
 Every node with tasks gets a generated file in the

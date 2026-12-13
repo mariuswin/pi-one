@@ -1,0 +1,50 @@
+/**
+ * The pi-one task standard. Every task the hub or a node creates has the same shape, so any
+ * session (or the user, months later) can pick it up without the conversation it came from:
+ *
+ *   title      imperative, the outcome in a few words ("Run delegated jobs as pi sessions")
+ *   Goal       one or two sentences: the outcome and why it matters, not the activity
+ *   Done when  checks someone else can verify: a command and its result, a test, a file, a
+ *              behaviour the user sees. Not "the agent says it is done".
+ *   Context    optional: constraints, decisions already made, pointers (files, nodes, sessions,
+ *              tasks, URLs) — everything a fresh session needs and cannot guess
+ *
+ * Structure lives in Beads, not in the text: the owner node (label node:<slug>) is where the
+ * work happens, a parent groups tasks (it is done only when its children are), blocked_by
+ * orders them, a due date only for a real deadline.
+ */
+import { TaskRuleError } from "./service.ts";
+
+export interface TaskSpec {
+	goal: string;
+	doneWhen: string[];
+	context?: string;
+}
+
+const MAX_TITLE = 80;
+
+/** Throws a TaskRuleError when the title or the spec breaks the standard. */
+export function checkTaskSpec(title: string, spec: TaskSpec): void {
+	const t = title.trim();
+	if (!t) throw new TaskRuleError("title-required", "A task needs a title.");
+	if (t.length > MAX_TITLE) throw new TaskRuleError("task-standard", `The title is ${t.length} characters; keep it under ${MAX_TITLE} and put details into goal or context.`);
+	if (!spec.goal.trim()) throw new TaskRuleError("task-standard", "A task needs a goal: the outcome in one or two sentences.");
+	const done = spec.doneWhen.map((d) => d.trim()).filter(Boolean);
+	if (!done.length) throw new TaskRuleError("task-standard", "A task needs at least one done_when check that someone else can verify (a command and its result, a test, a visible behaviour).");
+}
+
+/** The description text of a task in the standard format (Markdown). */
+export function taskBody(spec: TaskSpec): string {
+	const lines = [`Goal: ${spec.goal.trim()}`, "", "Done when:", ...spec.doneWhen.map((d) => d.trim()).filter(Boolean).map((d) => `- [ ] ${d}`)];
+	if (spec.context?.trim()) lines.push("", "Context:", spec.context.trim());
+	return lines.join("\n");
+}
+
+/** Reads a description back; undefined for tasks written before the standard (free text). */
+export function parseTaskBody(text: string | undefined): TaskSpec | undefined {
+	if (!text) return undefined;
+	const m = /^Goal: ([\s\S]*?)\n\nDone when:\n((?:- \[[ x]\] .*(?:\n|$))+)(?:\nContext:\n([\s\S]*))?$/.exec(text.trim());
+	if (!m) return undefined;
+	const doneWhen = m[2]!.trim().split("\n").map((l) => l.replace(/^- \[[ x]\] /, ""));
+	return { goal: m[1]!.trim(), doneWhen, context: m[3]?.trim() || undefined };
+}

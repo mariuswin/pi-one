@@ -5,6 +5,7 @@ import type { NodeRow } from "../graph/types.ts";
 import type { Hub } from "../hub.ts";
 import { assertInScope, ok, ownerOf, scopeOf } from "../tools.ts";
 import type { TaskService } from "./service.ts";
+import { checkTaskSpec, taskBody } from "./standard.ts";
 import type { Task } from "./types.ts";
 
 export function formatTask(t: Task, closedIds?: Set<string>): string {
@@ -58,23 +59,33 @@ export function taskTools(hub: Hub, svc: () => Promise<TaskService>, owner: Node
 		{
 			name: "task_add",
 			label: "Add task",
-			description: "Create a task in the hub's task graph (Beads). Returns its id.",
-			promptSnippet: "Create a task (optionally nested, blocked, with deadline and estimate)",
+			description:
+				"Create a task in the hub's task graph (Beads), in the pi-one task standard: an imperative title, a goal (the outcome), " +
+				"done_when checks someone else can verify, and context a fresh session needs. Returns its id.",
+			promptSnippet: "Create a task (goal, done_when checks, context; optionally nested, blocked, with deadline and estimate)",
 			promptGuidelines: guidelines,
 			parameters: Type.Object({
-				title: Type.String(),
-				description: Type.Optional(Type.String()),
+				title: Type.String({ description: "Imperative, the outcome in a few words (under 80 characters)" }),
+				goal: Type.String({ description: "One or two sentences: the outcome and why it matters, not the activity" }),
+				done_when: Type.Array(Type.String(), {
+					description: "Checks someone else can verify: a command and its result, a test, a file, a behaviour the user sees. Not 'the agent says it is done'.",
+				}),
+				context: Type.Optional(Type.String({ description: "Constraints, decisions already made, pointers (files, nodes, sessions, tasks, URLs)" })),
 				parent: Type.Optional(Type.String({ description: "Parent task id" })),
 				blocked_by: Type.Optional(Type.Array(Type.String(), { description: "Ids of tasks that must be done first" })),
-				due: Type.Optional(Type.String({ description: "Deadline YYYY-MM-DD" })),
+				due: Type.Optional(Type.String({ description: "Deadline YYYY-MM-DD, only for a real deadline" })),
 				estimate_minutes: Type.Optional(Type.Number()),
 				node: nodeParam,
 			}),
 			async execute(_id, params) {
-				const p = params as { title: string; description?: string; parent?: string; blocked_by?: string[]; due?: string; estimate_minutes?: number; node?: string };
+				const p = params as {
+					title: string; goal: string; done_when: string[]; context?: string; parent?: string; blocked_by?: string[]; due?: string; estimate_minutes?: number; node?: string;
+				};
 				const node = ownerOf(hub, owner, p.node);
+				const spec = { goal: p.goal, doneWhen: p.done_when, context: p.context };
+				checkTaskSpec(p.title, spec);
 				const t = await (await svc()).add({
-					owner: node.slug, title: p.title, description: p.description, parent: p.parent, blockedBy: p.blocked_by, due: p.due, estimateMinutes: p.estimate_minutes,
+					owner: node.slug, title: p.title.trim(), description: taskBody(spec), parent: p.parent, blockedBy: p.blocked_by, due: p.due, estimateMinutes: p.estimate_minutes,
 				});
 				return ok(`Created ${formatTask(t)}`, { task: t });
 			},
