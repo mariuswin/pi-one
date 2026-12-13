@@ -1,22 +1,21 @@
 # pi-one architecture and reference
 
-Details behind the [README](../README.md): every command, the tools nodes get, tasks, rules, notes,
+Details behind the [README](../README.md): every command, the tools nodes get, tasks,
 model classes, the privacy boundary, files and the data model.
 
 ## Design
 
 ```
-pi TUI ── hub session (pi + pi-one extension: commands, routing, rendering)
+pi --hub / agent-shell ── hub session (pi + pi-one extension: commands, routing, rendering)
               │
             core/  (no TUI or extension-API imports; a later daemon uses it directly)
               ├─ graph     node graph in SQLite (~/.pi/hub/graph.sqlite)
               ├─ runtime   node sessions via the pi SDK, model classes, summaries
               ├─ policy    allowlist, guarded file tools, bubblewrap sandbox
               ├─ tasks     Beads wrapper, task rules, Markdown view
-              ├─ rules     clingo engine, rule packs, planning
-              ├─ notes     vaults, structure plans, search
+              ├─ harness   delegated jobs (Claude Code)
               ├─ import    pi and Claude Code session import
-              └─ lifecycle automatic session management (summaries, split, compact, merge, archive)
+              └─ lifecycle automatic session management (summaries, compact, same-folder merge)
               │
             nodes: one pi session (JSONL) each, run in-process with their own tools
 ```
@@ -30,19 +29,16 @@ its own context, so it does not grow with the work done inside nodes.
 `graph.sqlite`; session files are never written, moved or deleted. Each action is a row in
 `lifecycle_event` with the data needed to undo it, shown as a notice, listed by `/changes` and the
 `graph_changes` tool, and reverted with `/undo <id>` or `graph_undo` (later changes to the same
-nodes first). Automatic actions never touch the focused node or a node that is working.
+nodes first). Automatic actions never touch the focused node, a node that is working, or a node whose own
+session is open (it holds the node lock, see [Working in a node directly](#working-in-a-node-directly)).
 
 | Action | When | What changes in the graph |
 | --- | --- | --- |
-| Summary refresh | After every node turn while the node is not focused (`node_send`, tool use by the hub, `/vault structure` …); when you leave a focused node; in the sweep for stale nodes idle > 10 min. | `summary_l0`, `summary_l1`, `summary_at` (stale = `last_active` newer than `summary_at`). Model class `cheap`, `private` for private nodes. Always on. |
-| Split | With the summary refresh, for sessions with ≥ 30 messages: the summary model is also asked for clearly separate projects. Once per session file. | One child node per project (same folder as the parent), with a `brief` and summaries. The parent keeps its session. Undo archives the children with `merged_into` = parent; whatever they did since stays readable there. |
+| Summary refresh | After every node turn while the node is not focused (`node_send`, tool use by the hub …); when you leave a focused node; in the sweep for stale nodes idle > 10 min. | `summary_l0`, `summary_l1`, `summary_at` (stale = `last_active` newer than `summary_at`). Model class `cheap`, `private` for private nodes. Always on. |
 | Compact | After the summary refresh, and in the sweep, when the context reaches `compactTokens` (100k) or `compactPercent` (60 %) of the window. | A handover brief (≤ 400 words, same model class as summaries) goes into `brief` and `summary_l2`; the old session file becomes a `session_source` of the node (readable with `past_sessions`); `session_file` is cleared, so the next turn starts a fresh session whose system prompt carries the brief. Skipped if a turn ran while the brief was written. Undo makes the old file live again and the newer one a past session. |
-| Dormant | Sweep: no activity for `dormantDays` (14). Activity = own turns, imported or Claude Code sessions, creation. | `status = dormant`. The next turn sets it back to `active`. |
-| Archive | Sweep: dormant and no activity for `archiveDays` (90), no open tasks, no active child nodes, not a vault. | `status = archived` (hidden from the map except a list of slugs; `node_restore`, `/restore`, or `node_create` for the same folder bring it back). |
-| Merge (same folder) | Sweep: two nodes with the same `cwd` (not counting split children, which share their parent's folder) and the same privacy. | The loser's live session and imported sessions become past sessions of the winner; its child nodes, items and folder grants move; its folder is granted to the winner if it differs; the winner's `brief` gets a paragraph with the loser's summary; the loser is archived with `merged_into`. Winner: has a session, was active last, is older. |
-| Merge (same work) | Sweep, at most every `semanticMergeHours` (24) and only when the summaries changed: topic nodes (own workspace, no project folder) are listed with their one-line summaries and a model is asked which pairs are the same work. Non-private nodes go to `cheap`, private nodes to `private`, never mixed. At most 3 merges per run. | As above. |
+| Merge (same folder) | Sweep: two nodes with the same `cwd` and the same privacy. | The loser's live session and imported sessions become past sessions of the winner; its child nodes, items and folder grants move; its folder is granted to the winner if it differs; the winner's `brief` gets a paragraph with the loser's summary; the loser is archived with `merged_into`. Winner: has a session, was active last, is older. |
 
-A merge or split the user undid is not done again. The sweep runs 15 s after start and every
+A merge the user undid is not done again. The sweep runs 15 s after start and every
 `sweepMinutes` (30). All work runs in one background queue; failures go to
 `~/.pi/hub/log/lifecycle.jsonl` and never interrupt the conversation.
 
@@ -51,17 +47,39 @@ A merge or split the user undid is not done again. The sweep runs 15 s after sta
 ```json
 {
   "auto": true,
-  "dormantDays": 14, "archiveDays": 90,
   "compactTokens": 100000, "compactPercent": 60,
-  "split": true, "splitMinMessages": 30,
-  "merge": true, "semanticMerge": true, "semanticMergeHours": 24,
+  "merge": true,
   "sweepMinutes": 30, "idleMinutes": 10
 }
 ```
 
-`"auto": false` keeps only the summary refresh. Open tasks are not moved when nodes merge (they
+`"auto": false` keeps only the summary refresh. Nodes are never archived on their own (`/archive`
+does it by hand). Open tasks are not moved when nodes merge (they
 keep their owner slug; an archived owner still shows them), and project nodes in different folders
-are never merged automatically.
+are never merged automatically. Splitting mixed sessions, merging topic nodes by model judgement
+and retiring quiet nodes existed until the "Deslop 1" commit (branch `attic/pre-deslop`).
+
+## Working in a node directly
+
+The hub is one way into a node; the other is to open the node's own session yourself:
+
+- `pi-one-admin sessions [--json] [--all]` lists every node's live pi session (header id, folder,
+  whether it is open) and its Claude Code sessions, newest first; `--all` includes archived nodes.
+  In Emacs, `M-m J` (the author's config) offers this list and opens the choice in
+  agent-shell: pi sessions through `pi-acp`, Claude Code sessions through `claude-agent-acp`, both
+  with `:session-id` and the node's folder.
+- A pi session whose file belongs to a node runs pi-one in **node mode**: the shared tools, the
+  node's model class, and for a private node the `private` model only, without web tools; if that
+  model is unavailable, input is blocked. It takes the lock `node-<id>` (`core/lock.ts`, owner
+  `direct`) for as long as it runs.
+- While that lock is held, a hub turn for the node fails with a message that you are working there
+  (the hub takes the same lock, owner `hub`, for each node turn), and the session management
+  treats the node as in use.
+- The hub keeps an opened node session cached between turns. Before each turn it compares the
+  session file's size and mtime with the state after its own last turn; if something else wrote
+  the file, it reopens the session, so it continues from what you did.
+- Claude Code sessions have no lock: if you continue one by hand while a delegated job runs on the
+  same session, both write it. The job list shows what runs.
 
 ## Graph repairs (pi-one-admin)
 
@@ -105,29 +123,21 @@ You rarely need these: the first start sets everything up, and nodes are used th
 | `/up` | Focus the parent node (or the hub at the root). |
 | `/hub` | Leave the focus; inside a node's own session (after `/open`) switch back to the hub session. |
 | `/graph` | Node tree with L0 summaries. |
-| `/open <slug>` | Open the node as a normal pi session (escape hatch). `/hub` returns. `pi -r` lists node sessions as `[hub] <title>`. |
+| `/open <slug>` | Open the node's own session in this pi (node mode, see above). `/hub` returns. `pi -r` lists node sessions as `[hub] <title>`. |
 | `/summarize [slug]` | Regenerate the L0/L1 summaries now (normally automatic). |
 | `/archive <slug>` | Archive a node by hand (asks first; status only, nothing is deleted; undoable). |
 | `/changes [slug]` | What the session management did, with ids. |
 | `/undo <id>` | Revert one change. |
-| `/restore <slug>` | Bring an archived or dormant node back. |
+| `/restore <slug>` | Bring an archived node back. |
 | `/tasks [slug] [--all]` | Task tree of a node, or of all nodes. |
 | `/ready` | All ready tasks (open, no open blockers), grouped by node. |
-| `/rules list` | Rule packs, versions and test results. |
-| `/rules run [slug]` | Derive tasks and conflicts for a node and reconcile them with Beads. |
-| `/rules why <task>` | Which rule, pack version and facts produced a task. |
-| `/rules pin <slug> <pack> [version]`, `/rules unpin <slug> <pack>` | Apply a rule pack to a node and its descendants. |
-| `/plan week [--capacity hours] [--node slug]` | Weekly plan from the ready tasks (default 20 h/week over Mon–Fri). |
 | `/onboard [--no-pi] [--no-claude]` | Runs the first-start setup again: private folders, then import of existing pi and Claude Code sessions (asks before every change). |
 | `/grant <slug> <path> [--rw]`, `/revoke <slug> <path>` | Exceptions: let a node read a path outside the home folder, or write somewhere without being asked. |
 | `/privacy <slug> private\|normal` | Private nodes run only on the `private` model class. |
 | `/access [slug]` | What a node may access, its privacy and sandbox. |
-| `/vault scan [dir]` | Find vaults below a folder you name (asks before scanning your home folder). |
-| `/vault new <dir>` | Create a vault with a base structure (offers `git init`). |
-| `/vault structure <slug>` | The notes node proposes a structure; you see a diff and confirm before anything changes. |
-| `/vault list`, `/vault default <slug>` | List vaults; choose the vault that holds the task views. |
 
-Start pi with `--no-hub` to disable the extension for one run.
+The hub runs only when asked for: `pi --hub`, `PI_ONE_HUB=1`, or under hubd. `--no-hub` turns
+pi-one off completely for one run (also node mode).
 
 > **Note:** pi's own `/new` starts a new pi session; pi-one's command for a new node is `/node`.
 >
@@ -165,7 +175,6 @@ when a node's session opens; a privacy change reopens it. Tools that were turned
 | --- | --- |
 | `remember` | Store a fact, decision, todo, preference or property (`key`/`value`; no value = unknown). Rejects anything that looks like a secret. |
 | `task_add`, `task_link`, `task_ready`, `task_done`, `task_list`, `task_show` | Checked wrappers around `bd … --json`. |
-| `notes_search` | Full-text search over the vaults the node may read. |
 | `past_sessions` | Earlier pi and Claude Code sessions of the node's project (after `/onboard`). |
 | `ask_node`, `handoff` | Interface only; implemented in phase 2. |
 
@@ -178,12 +187,11 @@ Hub only:
 | `node_create` | Create a node; private by default inside private folders. Returns the existing node of a folder, or restores an archived one. |
 | `graph_changes`, `graph_undo`, `node_restore` | Show and undo what the session management did; bring an archived node back. |
 | `claude_code` | Delegate to Claude Code as a background job (see below): `claude -p --output-format stream-json` in the node's folder, inside the node's sandbox plus `~/.claude` and `~/.claude.json` (its login and sessions). Returns at once with the job id and its state. `session`: `continue` (default), `new`, or a session id; `permission_mode` `auto` (default), `acceptEdits` or `plan`. Refused for private nodes. Every job is logged with session id and cost (never prompt or answer text). |
-| `delegate` | Only when `~/.pi/hub/harnesses.json` configures more harnesses than Claude Code: the same job for any harness (`harness`, `node`, `prompt`, `session`, `model`). See [harnesses.md](harnesses.md). |
-| `claude_jobs` | List delegated jobs of all harnesses (running, queued, recently finished); `abort` a queued or running one. |
+| `claude_jobs` | List delegated jobs (running, queued, recently finished); `abort` a queued or running one. |
 
 **One node turn at a time.** The node runtime runs at most one node turn in the whole graph
 (`NodeRuntime.busy`). While a node works, `node_send` to any other node fails with the rule
-`node-busy`; `/ask`, `/vault structure`, opening a node's history and input for another focused
+`node-busy`; `/ask`, opening a node's history and input for another focused
 node are refused the same way (input for the node that is working is queued into its turn as
 steering). This is
 intended: abort and steer act on the one running turn, its streamed output and its permission
@@ -198,12 +206,9 @@ should hold it for minutes. `node_send` waits for the node's reply (one node tur
 follow-ups of that turn, so the user is answered in order and quickly.
 
 **Delegation to harnesses (`core/harness/`).** A harness is a coding agent the hub can start
-in a node's folder: Claude Code is built in (`core/harness/claude.ts`), more come from
-`~/.pi/hub/harnesses.json` as declaratively configured CLIs (`core/harness/cli.ts`: argv
-template with `{prompt}`, `{session}`, `{model}`, `{cwd}`, JSONL or text output rules, a
-transcript source). One job manager (`core/harness/jobs.ts`) runs all of them with the rules
-below; lanes are per node, harness and session, the slot limit is shared. Interface, config
-schema and an example: [harnesses.md](harnesses.md). The rules, described for Claude Code:
+in a node's folder. Today that is Claude Code (`core/harness/claude.ts`); the `Harness`
+interface keeps the job manager (`core/harness/jobs.ts`) independent of it. Lanes are per node,
+harness and session. Interface: [harnesses.md](harnesses.md). The rules:
 
 - *Fire and acknowledge:* `claude_code` puts a job into a queue and returns at once with
   `cc-N` and its state: `running` (new or continued session), `queued` behind the job(s) of the
@@ -231,14 +236,12 @@ schema and an example: [harnesses.md](harnesses.md). The rules, described for Cl
   removed; a running one gets its process group killed. The next job of the lane still runs and
   continues the session. Aborts the user made are reported to the hub as results; aborts the hub
   made are not.
-- *GUI jobs:* `/claude <slug> [--new | --session <id>] <brief>` and `/delegate <harness> <slug> …`
-  (the node's Claude Code / Agents tab) queue the same way but their result stays in the node's
+- *GUI jobs:* `/claude <slug> [--new | --session <id>] <brief>` (the node's Claude Code / Agents
+  tab) queue the same way but their result stays in the node's
   session (it does not enter the hub conversation).
-- *Opening a job:* every job carries its transcript file (Claude Code: the session file once it
-  exists; configured harnesses: their own session file or a transcript pi-one records). Clicking
-  a job row in the job dock, the delegation chip or the result card opens the node's
-  Claude Code / Agents tab on that session. Harnesses with `"transcript": "none"` are not
-  clickable.
+- *Opening a job:* every job carries its Claude Code session file once it exists. Clicking a job
+  row in the job dock, the delegation chip or the result card opens the node's Claude Code /
+  Agents tab on that session. To continue it yourself, use `pi-one-admin sessions` / `M-m J`.
 - *Not persisted:* jobs live in the hub process. When the hub stops, running jobs are killed and
   queued ones are dropped; the Claude Code sessions themselves stay on disk.
 
@@ -262,8 +265,7 @@ When a task is done and a task of **another** node becomes ready, the hub shows 
 
 Every node with tasks gets a generated file in the
 [Obsidian Tasks](https://publish.obsidian.md/tasks/) Dataview format:
-`<default vault>/Tasks/<slug>.md`, or `~/.pi/hub/views/<slug>.md` without a vault. Set
-`PI_HUB_TASKS_FOLDER` to use another folder name than `Tasks`.
+`~/.pi/hub/views/<slug>.md`.
 
 ```markdown
 - [ ] Build v2  [id:: hub-kfo]  [dependsOn:: hub-f50]
@@ -282,57 +284,6 @@ are listed in a notice block at the top of the file until your next edit, and th
 from Beads. If a task changed in Beads and in the file since the last sync, Beads wins. Markdown
 never deletes anything in Beads. Edits made while pi was not running are picked up at the next
 start.
-
-## Rules and planning
-
-clingo runs inside pi through `clingo-wasm`. The engine turns the items, nodes and tasks of a node
-into facts, runs versioned **rule packs** and reconciles the result with Beads:
-
-1. Tasks needed in every variant (cautious) are created.
-2. Tasks needed only in some variants (brave) are created as conditional, blocked by a
-   clarification task for the unknown property.
-3. Tasks the rules no longer produce are **superseded**: closed with the label `superseded` and a
-   reason. Nothing is deleted.
-
-Rules run on `/rules run`, after every `task_done` and when a property item changes.
-
-Bundled packs:
-
-- `core`: contradictions between items (two valid decisions on one key, values outside a declared
-  domain) and the `plan-week` optimizer.
-- `iso13849-plr`: an **example** pack for the required performance level (PLr) after
-  ISO 13849-1:2023 from the risk graph S, F, P. It references sections only and contains no text
-  from the standard. It is not a substitute for a qualified safety assessment.
-
-Try it:
-
-```text
-/node Press brake guard --kind area
-/rules pin press-brake-guard iso13849-plr
-remember property pl.s=s2, pl.p=p1 and pl.f unknown for press-brake-guard
-/tasks press-brake-guard     → clarify:pl.f, PL c and PL d evidence (conditional)
-remember property pl.f=f2
-/tasks press-brake-guard --all → PL d evidence stays, PL c evidence is superseded
-/rules why <task id>
-```
-
-A pack is loaded only if its tests pass. The pack format is described in
-[rule-packs.md](rule-packs.md).
-
-## Notes and vaults
-
-`/vault scan <dir>` looks for folders that look like vaults (many `.md` files, `.obsidian/`,
-frontmatter, wikilinks) and asks before adding each. Every vault becomes its own `notes` node with
-`cwd` on the vault. `/vault new <dir>` creates a vault with `00 Inbox`, `10 Projects`, `20 Areas`,
-`30 Resources`, `40 Archive`, `Templates`, `Tasks` and `Index.md`.
-
-`/vault structure <slug>` lets the notes node propose folders, moves, frontmatter and index notes.
-You see the diff first; if the vault is not a git repo, pi-one offers to create one and snapshots
-it before applying, so every change can be undone. Moves never overwrite files, and nothing is
-deleted.
-
-`notes_search` uses ripgrep when it is installed (fast, always current, no index to keep in sync)
-and falls back to a Node scan. pi-one never scans your home folder without asking.
 
 ## Model classes
 
@@ -362,26 +313,7 @@ same recorded change as `pi-one-admin privacy <slug> --model-class C`, listed un
 undoable; private nodes show their private model instead) and the effort of the class the node or
 the hub runs on (written to `models.json`; for `private` also applied to the running hub at once).
 
-The model name next to them opens the Models dialog at that class: the provider and model of each
-class, and the providers of pi's catalog (`~/.pi/agent/models.json`). A class's model list comes
-live from its provider: hubd resolves the provider's key reference itself, like pi does (`!command`
-output, `$NAME`), and asks the provider's models endpoint (`GET <base>/models` with a Bearer key for
-OpenAI-style APIs such as OpenAI and OpenRouter, `GET <base>/v1/models` with `x-api-key` for
-Anthropic, `models.list` with `x-goog-api-key` for Google). The key stays in hubd; errors carry only
-URL and status. Lists are cached per provider for 10 minutes (the reload button next to the select
-fetches again); without an endpoint (Azure, Bedrock, Vertex) or when the fetch fails the saved list
-from `models.json` is shown, marked "cached list". Picking a model the saved list does not have adds
-it to the provider in `models.json` first (pi runs only listed models of a custom provider). The
-dialog also edits the catalog's providers (add or edit name, base URL,
-API type, model IDs; "Fetch model list" asks `GET <baseUrl>/models` without a key and falls back to
-typing IDs). The key field takes only a *reference*: a `!command` that prints the key from your
-secret manager, or `$NAME`, or a dummy word for keyless local servers; a literal key is refused and
-an existing one is never sent to the GUI. hubd writes both files atomically (temp file + rename)
-after a copy to `<file>.before-gui-YYYYMMDD-HHMMSS` (the newest 20 are kept). Endpoints:
-`GET /api/models/catalog`, `PUT /api/models/class-model`, `PUT /api/models/provider`,
-`POST /api/models/discover`, `GET /api/models/provider-models?provider=P[&refresh=1]`. pi loads its catalog once per process: node turns reload it when a
-class names a model the registry does not know yet, but the hub itself (pi in RPC mode) sees a
-newly added provider only after a restart ("Start hub").
+Which model a class maps to is edited in `models.json` itself (the GUI shows the name only).
 
 The file is read before every node turn, so changes apply without a restart, even to a node that
 is already open. A missing file or class falls back to the model currently selected in pi; the
@@ -403,7 +335,7 @@ a normal child node.
 **Reading.** File tools (`read`, `ls`, `grep`, `find`) of any node may read the whole home folder
 except:
 
-- private folders, notes vaults and the folders of private nodes (for normal nodes; private nodes may read them),
+- private folders and the folders of private nodes (for normal nodes; private nodes may read them),
 - hidden entries of the home folder (`.ssh`, `.gnupg`, `.config`, `.local`, browser and mail profiles,
   `.pi`, `.claude`, shell histories …), except git config and the npm/nix caches,
 - files matching the deny patterns (`.env*`, `*.pem`, `*.key`, `*.kdbx`, SSH keys, `.netrc`, …), anywhere.
@@ -424,7 +356,7 @@ macOS) nodes refuse shell commands unless `"sandbox": "off"` is set; then node s
 `PATH` by default: add `pkgs.bubblewrap` to `environment.systemPackages`.
 
 **Scoped tools.** `remember`, `task_*` and `past_sessions` reach only the node itself and its child
-nodes; `notes_search` searches only vaults the node may read. Tools of other pi packages are on in
+nodes. Tools of other pi packages are on in
 nodes unless the kind, `nodeDenyTools` or `--no-web` turns them off; private nodes never get the web
 tools (see [Tools for the model](#tools-for-the-model)). Such tools run with the hub's rights, not in
 the node's sandbox or path checks: turn off any package tool that reads files. Context files (`AGENTS.md`) are loaded only from readable folders.
@@ -457,17 +389,18 @@ actually guarantees.
 ## GUI and hubd
 
 ```
-Tauri window (gui/src-tauri) ──starts──▶ hubd (Node, hubd/) ──spawns──▶ pi --mode rpc (the hub, with pi-one)
-        │ webview                          │ HTTP + WebSocket on 127.0.0.1         │ JSON lines on stdin/stdout
-        └──────────── React app (gui/src) ◀┘ reads graph.sqlite directly           │
+VS Code / browser ──▶ hubd (Node, hubd/) ──spawns──▶ pi --mode rpc (the hub, with pi-one)
+        │ webview             │ HTTP + WebSocket on 127.0.0.1    │ JSON lines on stdin/stdout
+        └─ React app (gui/src) ◀┘ reads graph.sqlite directly      │
 ```
 
 - **hubd** (`hubd/main.ts`) starts one pi process in RPC mode on the hub session file, with
   `PI_ONE_GUI=1` and the `private` model class. It serves the built React app from `gui/dist`
   and a small API. It prints `HUBD_READY <url>`; a second start prints the URL of the running one.
-  `--open` opens the browser, `--exit-with-stdin` stops hubd when its parent closes stdin (the
-  window does this), `--port` or `PI_ONE_GUI_PORT` fix the port.
-- **One hub at a time:** the hub takes `~/.pi/hub/hub.lock` (owner `tui` or `gui`). A second hub
+  `--open` opens the browser, `--exit-with-stdin` stops hubd when its parent closes stdin,
+  `--port` or `PI_ONE_GUI_PORT` fix the port.
+- **One hub at a time:** the hub takes `~/.pi/hub/hub.lock` (owner `tui` or `gui`). Each node turn
+  also takes `node-<id>.lock`, which a node's own open session holds instead. A second hub
   refuses to start, because two processes writing the same node sessions would corrupt them.
   `hubd.lock` and `hubd.json` (port, pid; mode 600) belong to hubd.
 - **Security:** hubd listens on 127.0.0.1 only. Every request needs the session token (a
@@ -476,26 +409,21 @@ Tauri window (gui/src-tauri) ──starts──▶ hubd (Node, hubd/) ──spaw
   WebSocket and non-GET requests must come from the same origin, or from a VS Code webview
   (`vscode-webview://…`, the only origin that gets CORS headers; it has no cookie, so it sends the
   Bearer header, and `?access_token=` only for the WebSocket and `/api/asset`). Files: only below the folders
-  of active and dormant nodes (not a node working in the whole home folder), vaults and task
-  views; no hidden entries, no names from the policy deny list; only Markdown is read and
+  of active nodes (not a node working in the whole home folder) and task views; no hidden entries, no names from the policy deny list; only Markdown is read and
   written, images are served as assets. A save fails with 409 when the file changed on disk.
   The hub's thinking is removed in hubd and never reaches the page.
 - **API:** `GET /api/state`, `/api/graph`, `/api/node?slug`, `/api/node/files?slug`,
   `/api/transcript?path` (known session files only), `/api/changes`, `/api/file?path`,
   `/api/asset?path`, `/api/hub/messages`, `/api/hub/state`; `PUT /api/file?path`; `POST
   /api/hub/prompt`, `/api/hub/abort`, `/api/command` (a slash command), `/api/ui-response`,
-  `/api/pi/restart`; `GET /api/harnesses` (configured harnesses, config errors); WebSocket `/ws` (pi events, dialogs, `graph` when graph.sqlite changes).
+  `/api/pi/restart`; `GET /api/harnesses` (the harnesses); WebSocket `/ws` (pi events, dialogs, `graph` when graph.sqlite changes).
 - **GUI commands** (sent by the page, usable in any RPC session): `/ask <slug> <message>` runs a
   node turn in the background, `/claude <slug> [--new] <brief>` queues a Claude Code job in the
-  node's folder, `/delegate <harness> <slug> <brief>` one for another harness, `/claude-abort <job>` stops one, `/gui-open <slugs…>` marks the nodes open in
+  node's folder, `/claude-abort <job>` stops one, `/gui-open <slugs…>` marks the nodes open in
   tabs (protected from the session management, maintained when closed), `/abort-node` stops the
   node turn. Node output and the Claude Code job list (`jobs`, sent on every change and replayed
   by hubd to pages that connect later) reach the page as JSON lines on the widget key
   `pi-one-gui` (`core/gui-protocol.ts`).
-- **Window** (`gui/src-tauri`, Tauri 2 on webkitgtk): starts hubd with
-  `node --experimental-transform-types hubd/main.ts --exit-with-stdin` from `PI_ONE_DIR` (default:
-  the checkout it was built from) and opens the URL; the page gets no Tauri IPC. Build it in
-  `nix develop .#gui` (`npm run app:build`); `bin/pi-one-gui` does all steps.
 - **Frontend** (`gui/`, React 19, Vite): Cytoscape for the graph, Milkdown Crepe for the
   Markdown editor (images through `/api/asset`, Mermaid previews, KaTeX), react-markdown for chat.
   `npm --prefix gui run dev` runs Vite against a running hubd (`HUBD_URL` = the start link it printed).
@@ -504,7 +432,7 @@ Tauri window (gui/src-tauri) ──starts──▶ hubd (Node, hubd/) ──spaw
   chat panel), built by `gui/vite.webview.config.ts` into `vscode/media/` with shared glue
   (`gui/src/webview-host.tsx`), around the same components. The
   extension (`vscode/src/extension.ts`, bundled by esbuild) finds hubd through `hubd.json` (and
-  starts one when none runs: `piOne.hubStartCommand`, `pi-one-hubd`, a checkout, `pi-one-gui`), passes base URL and token to the page (`configureApi`
+  starts one when none runs: `piOne.hubStartCommand`, `pi-one-hubd`, a checkout), passes base URL and token to the page (`configureApi`
   in `gui/src/api.ts`) and opens files the chat names (`gui/src/host.ts`: inline-code paths and
   links; Alt = git diff). `npm run vscode:package` builds `vscode/pi-one.vsix`.
 
@@ -512,22 +440,21 @@ Tauri window (gui/src-tauri) ──starts──▶ hubd (Node, hubd/) ──spaw
 
 ```
 ~/.pi/hub/
-├── graph.sqlite        node graph, items, rule pins, vaults
+├── graph.sqlite        node graph, items, grants, history
 ├── state.json          path of the hub session file
 ├── models.json         model classes (optional, yours)
 ├── policy.json         privacy policy (optional, yours)
 ├── lifecycle.json      limits of the automatic session management (optional, yours)
 ├── hub.lock            the process that runs the hub (tui or gui)
+├── node-<id>.lock      who works in a node right now (a hub turn, or its own session)
 ├── hubd.lock, hubd.json  the running GUI server and its port
 ├── kinds/              your own node kinds (optional)
-├── rules/              your own rule packs (optional; searched before the bundled ones)
 ├── beads/.beads/       the central Beads database
 ├── nodes/<slug>/       workspace of nodes without their own folder
-├── views/              task views without a vault, and .snapshots/ of all views
+├── views/              task views, and .snapshots/ of them
 └── log/
     ├── routing.jsonl   focus and routing decisions
-    ├── rules.jsonl     rule runs: input hash, pack versions, diff against Beads
-    ├── tasks.jsonl     task writes with their origin (agent, rules, markdown)
+    ├── tasks.jsonl     task writes with their origin (agent, user, markdown)
     └── lifecycle.jsonl session management actions, undos and failures
 ```
 
@@ -539,40 +466,35 @@ Repository:
 core/          all logic; no imports from the TUI or the extension API
   graph/       SQLite store and migrations
   runtime/     node sessions via the pi SDK, kinds, model classes, summaries
-  tasks/       Beads wrapper, rules, tools, Markdown view and watcher
-  rules/       clingo solver, packs, fact generator, engine
-  notes/       vault detection, structure plans, search
+  tasks/       Beads wrapper, task checks, tools, Markdown view and watcher
   policy/      allowlist, guarded file tools, bubblewrap sandbox
   import/      /onboard: pi and Claude Code session import, past_sessions
-  harness/     harnesses (Claude Code, configured CLIs), the job manager (queue, lanes, result inbox) in the sandbox
-  claude/      claude_code, delegate and claude_jobs tools, the Claude Code runner and session reader; node_create
+  harness/     the Harness interface, Claude Code, the job manager (queue, lanes, result inbox) in the sandbox
+  claude/      claude_code and claude_jobs tools, the Claude Code runner and session reader; node_create
   lifecycle/   automatic session management, repairs (repair.ts) and their undo; graph_changes/graph_undo/node_restore
 extension/     the thin pi extension: commands, routing, rendering, GUI commands (gui.ts)
 hubd/          local server for the GUI: pi over RPC, API, file access
-gui/           React app (src/) and the Tauri window (src-tauri/)
-bin/           pi-one-gui launcher, pi-one-admin (graph repairs)
+gui/           React app (src/) for hubd and the VS Code panels
+bin/           pi-one-admin (graph repairs, `sessions` for jumping in)
 kinds/         bundled node kinds
 skills/        bundled skills (delegate-to-claude-code)
-rules/         bundled rule packs
-docs/          architecture.md (this file), api-notes.md (pi, Beads and clingo findings), rule-packs.md
+docs/          architecture.md (this file), harnesses.md, api-notes.md (pi and Beads findings)
 test/          vitest suites and the TUI end-to-end harness (test/e2e)
-nix/, flake.nix  pinned bd and a dev shell
+nix/, flake.nix  pinned bd, the pi-one-hubd package (hubd + pi-one-admin), a dev shell
 ```
 
 ## Data model
 
 | Table | Purpose |
 | --- | --- |
-| `node` | One node = one pi session: `kind`, `parent_id`, `title`, unique `slug`, `cwd`, `session_file`, `model_class`, `status` (`active`/`dormant`/`archived`), summaries L0–L2 and `summary_at`, `brief` (context for the next fresh session), `merged_into`, `tokens`, timestamps. |
+| `node` | One node = one pi session: `kind`, `parent_id`, `title`, unique `slug`, `cwd`, `session_file`, `model_class`, `status` (`active`/`archived`; `dormant` only in older graphs), summaries L0–L2 and `summary_at`, `brief` (context for the next fresh session), `merged_into`, `tokens`, timestamps. |
 | `edge` | `depends_on`, `shares`, `references` between nodes. The hierarchy lives only in `node.parent_id`, so there is one source for it. |
 | `contract` | What a node shares with others (topics, level, direction, budget, privacy). Schema only in phase 1. |
 | `item` | `fact`, `decision`, `todo`, `preference`, `property` with `key`/`value` and `visibility` (`private`/`parent`/`global`). A property without value means *unknown*. Superseding sets `superseded_by`; items are never deleted. |
-| `node_rules` | Rule packs (and versions) pinned to a node and its descendants. |
-| `vault` | Notes vaults: path, owning notes node, default flag. |
 | `path_grant` | Paths granted to a node and its descendants (`ro`/`rw`). |
-| `session_source` | Past sessions per node: imported pi and Claude Code sessions, sessions of configured harnesses (`tool` = harness id), sessions rotated out by a compaction or taken over by a merge. `adopted = 1` marks the live one. `node.private` marks private nodes. |
-| `lifecycle_event` | Every session management action (`dormant`, `archive`, `restore`, `merge`, `split`, `compact`) and every repair (`reparent`, `privacy`, `move_cwd`, `reassign`, `stale`) with reason, `auto` flag, undo data and `undone_at`. |
-| `meta` | Small key/value state (last semantic merge check). |
+| `session_source` | Past sessions per node: imported pi and Claude Code sessions, sessions of delegated jobs (`tool` = harness id), sessions rotated out by a compaction or taken over by a merge. `adopted = 1` marks the live one. `node.private` marks private nodes. |
+| `lifecycle_event` | Every session management action (`archive`, `restore`, `merge`, `compact`; `dormant` and `split` in older history) and every repair (`reparent`, `privacy`, `move_cwd`, `reassign`, `stale`) with reason, `auto` flag, undo data and `undone_at`. |
+| `meta` | Small key/value state. |
 
 ## Development
 
@@ -586,16 +508,13 @@ Tests use a faux model provider and an isolated `PI_HUB_DIR`; the Beads tests ru
 `PATH`. `test/e2e/env.sh` creates an isolated `HOME` with pi-one installed for TUI checks via tmux
 (`spikes/tui.sh`).
 
-Pinned versions: pi 1.8.0, clingo-wasm 0.6.0, bd 1.4.0.
+Pinned versions: pi 1.8.0, bd 1.4.0.
 
 
 ## Roadmap (detailed)
 
 - **Session management, next steps:** move open tasks along when nodes merge (Beads labels),
-  merge suggestions for project nodes in different folders (the user confirms), promote items to
-  the parent, embeddings instead of one-line summaries for the same-work check.
-- **Claude Code sessions as focusable nodes:** today the hub delegates single tasks with
-  `claude_code`; next, `/focus` on a Claude Code session streams the conversation like a pi node.
+  promote items to the parent.
 - **Secrets without exposure:** a `with_secret` tool runs a command with a named secret from the
   user's keystore (Secret Service / KeePassXC by default, configurable via `PI_HUB_SECRET_CMD` for
   `pass`, GNOME Keyring or env vars). The model only sees key names; the value goes straight into
@@ -604,8 +523,5 @@ Pinned versions: pi 1.8.0, clingo-wasm 0.6.0, bd 1.4.0.
   destructive.
 - **Context broker:** briefings and detail levels, `ask_node`, `handoff`, items and "unblocked"
   events forwarded to nodes, embeddings.
-- **GUI v2:** Claude Code in terminal tabs (xterm.js and a pty in hubd), drag and drop in the
-  graph and tree (re-parent, merge by dropping), a packaged app that does not need a checkout.
-- **Daemon** for laptop and server (hubd without a window, remote access), the TUI over RPC, Telegram, scheduled jobs, e-mail
+- **Daemon** for laptop and server (remote access), Telegram, scheduled jobs, e-mail
   (Gmail API, IMAP/SMTP).
-- **Self-extension** with git, tests and confirmation.

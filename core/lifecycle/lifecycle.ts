@@ -21,6 +21,7 @@ import type { LifecycleEventRow, NodeRow, NodeStatus } from "../graph/types.ts";
 import type { Hub } from "../hub.ts";
 import { readPiSession } from "../import/sessions.ts";
 import { describeRepair, isRepair, undoRepair } from "./repair.ts";
+import { lockHolder, nodeLockName } from "../lock.ts";
 import { logEvent } from "../log.ts";
 import { hubDir } from "../paths.ts";
 import { tooBroad } from "../policy/access.ts";
@@ -112,7 +113,8 @@ export class Lifecycle {
 	}
 
 	isProtected(id: string): boolean {
-		return this.protect().includes(id) || this.hub.runtime?.activeNodeId === id;
+		// Also a node the user is working in directly (its own session open, see core/lock.ts).
+		return this.protect().includes(id) || this.hub.runtime?.activeNodeId === id || !!lockHolder(nodeLockName(id));
 	}
 
 	/** The summary is older than the node's last turn. */

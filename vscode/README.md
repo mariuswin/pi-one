@@ -1,12 +1,12 @@
 # pi-one for VS Code / VSCodium
 
 The [pi-one](https://github.com/mariuswin/pi-one) chat (the hub and its nodes) and node graph in
-editor panels, so the file explorer, global search and git of VS Code sit right next to them. It is the same chat
-as in the pi-one desktop window: messages, tool chips, Markdown with Mermaid diagrams and code, model
+editor panels, so the file explorer, global search and git of VS Code sit right next to them. It shows
+messages, tool chips, Markdown with Mermaid diagrams and code, model
 class and effort, the hub's dialogs.
 
-This extension is pi-one's main GUI and gets new features first; the desktop window
-(`bin/pi-one-gui`) is an optional extra built from the same code.
+The main front end is now an agent shell (Emacs agent-shell, or `pi --hub` in a terminal); this
+extension is the optional graphical one.
 
 ![The graph panel and a node's chat in VSCodium](https://raw.githubusercontent.com/mariuswin/pi-one/main/docs/images/vscode-graph-chat.png)
 
@@ -36,7 +36,7 @@ local server) through `~/.pi/hub/hubd.json`, and starts one when none runs ("Sta
 the chat opens when it is up). It follows hubd when it starts later, restarts (new port and
 token) or stops, without reloading the window.
 
-**pi-one: Open Graph View** opens the node graph (the desktop GUI's Graph tab) in a second panel,
+**pi-one: Open Graph View** opens the node graph in a second panel,
 live like the chat. Clicking a node opens it in the chat panel (opened beside the graph if it is
 not open yet); **Hub** goes back to the hub. Each panel has a button in its title bar for the other
 one, and both come back after a window reload. Other extensions and keybindings can open a node
@@ -45,11 +45,9 @@ with the command `piOne.openNode` and a slug.
 What it starts, first match wins:
 
 1. `piOne.hubStartCommand`, if set: a shell command line, or an argument list (no shell).
-2. `pi-one-hubd` on PATH: hubd without a window, from the Nix package (`nix build .#pi-one-gui`
-   or the system package; newer than 0.1.0's first build).
+2. `pi-one-hubd` on PATH, from the Nix package (`nix build .#pi-one-hubd`).
 3. A pi-one checkout, `PI_ONE_DIR` or an open workspace folder (with `node_modules`), run with
    `node` from PATH.
-4. `pi-one-gui` on PATH: the desktop window, which starts hubd and keeps it while it is open.
 
 A hubd started from 1–3 runs in the background and keeps running after VS Code closes (to stop
 it, end the process whose `pid` is in `~/.pi/hub/hubd.json`). Its output goes to
@@ -67,12 +65,12 @@ than `~/.pi/hub` goes into `piOne.hubDir` (a hubd the extension starts gets it a
   workspace. **Alt-click** opens the git diff of the file (VS Code's "Open Changes").
 - Clicking a delegated job (in the job dock, its chip or its result card) opens the node's
   Claude Code / Agents tab on that job's session, live while it runs.
-- Only one hub runs at a time. The desktop app and this panel can both be open; they show the
-  same hub.
+- Only one hub runs at a time: while hubd runs, `pi --hub` elsewhere says so instead of starting
+  a second one.
 
 ## How it connects (security)
 
-hubd only listens on 127.0.0.1 and needs its session token. The browser and the desktop app use
+hubd only listens on 127.0.0.1 and needs its session token. The browser uses
 a cookie; the webview has another origin (`vscode-webview://…`), so it sends the token as a
 Bearer header, and in the URL (`?access_token=`) only for the WebSocket and images, where no
 header can be set. hubd answers CORS requests from webview origins only, and only with the token.

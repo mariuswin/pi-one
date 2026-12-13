@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import type { Model } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
@@ -14,11 +14,23 @@ import {
 import type { GraphStore } from "../graph/store.ts";
 import type { NodeRow } from "../graph/types.ts";
 import { type KindTemplate, loadKinds, matchesPattern } from "./kinds.ts";
+import { acquireLock, nodeLockName } from "../lock.ts";
 import { logEvent } from "../log.ts";
 import { canRead, nodeAccess, within } from "../policy/access.ts";
 import { selectNodeTools } from "../policy/node-tools.ts";
 import { nodeBuiltinTools } from "../policy/tools.ts";
 import { type ResolvableClass, resolveModelClassFresh } from "./models.ts";
+
+/** Size and mtime of a session file ("" when there is none yet). */
+function fileStamp(path: string | undefined): string {
+	if (!path) return "";
+	try {
+		const st = statSync(path);
+		return `${st.size}:${st.mtimeMs}`;
+	} catch {
+		return "";
+	}
+}
 
 /** Custom entry written into every node session so that any pi instance can recognize it. */
 export const NODE_MARKER = "pi-one-node";
@@ -52,7 +64,7 @@ export interface NodeRuntimeOptions {
 	askWrite?: (node: NodeRow, path: string) => Promise<string | undefined>;
 	/** Model used when a model class is not configured (the model selected in pi). */
 	fallbackModel: () => Model<any> | undefined;
-	/** Hub tools that every node gets (remember, task_*, notes_search, ...). */
+	/** Hub tools that every node gets (remember, task_*, past_sessions). */
 	sharedTools: (node: NodeRow) => ToolDefinition[];
 	/** Tool patterns the hub turns off in every node (e.g. the web tools when the hub runs with --no-web). */
 	hubDenyTools?: () => string[];
@@ -75,6 +87,8 @@ interface OpenNode {
 	/** Tools the node may use (node-tools.ts); a turn's own tool list can only narrow this. */
 	allowed: string[];
 	lastUsed: number;
+	/** Size and mtime of the session file after the hub last wrote it; a change means someone else did. */
+	stamp: string;
 	modelNote?: string;
 	lastFallback?: string;
 }
@@ -126,6 +140,9 @@ export class NodeRuntime {
 		// The graph can change under an open session (another process, e.g. pi-one-admin): a session
 		// keeps the folder, access rules and context it was built with, so rebuild it when they moved.
 		if (existing && this.active?.nodeId !== nodeId && existing.structure !== this.structure(nodeId)) this.dispose(nodeId);
+		// The user may have worked in the node's own session meanwhile (M-m J): reload it from the file,
+		// or the next turn would continue from the old end and fork the conversation.
+		else if (existing && this.active?.nodeId !== nodeId && existing.stamp !== fileStamp(existing.session.sessionFile)) this.dispose(nodeId);
 		const current = this.open.get(nodeId);
 		if (current) {
 			current.lastUsed = Date.now();
@@ -218,7 +235,7 @@ export class NodeRuntime {
 			session.setSessionName(`[hub] ${node.title}`);
 		}
 
-		const entry: OpenNode = { session, structure: this.structure(nodeId), allowed: active, lastUsed: Date.now(), modelNote: resolved.fallback, lastFallback: resolved.fallback };
+		const entry: OpenNode = { session, structure: this.structure(nodeId), allowed: active, lastUsed: Date.now(), stamp: fileStamp(session.sessionFile), modelNote: resolved.fallback, lastFallback: resolved.fallback };
 		this.open.set(nodeId, entry);
 		return entry;
 	}
@@ -233,6 +250,10 @@ export class NodeRuntime {
 			throw new Error(`Node "${busyNode?.slug ?? this.active.nodeId}" is still working. Wait or abort it first.`);
 		}
 		const node = this.opts.graph.assertFocusable(nodeId);
+		// The node's lock: held by a session the user opened on this node (M-m J), and by the hub for the
+		// length of a turn, so the two never write the same session file at once.
+		const lock = acquireLock(nodeLockName(nodeId), "hub");
+		if (!lock.ok) throw new Error(`The user is working in "${node.slug}" directly (its own session, pid ${lock.holder.pid}). Ask them there, or wait until they close it.`);
 		// Reserve the slot before any await so two prompts cannot both start.
 		this.active = { nodeId, session: undefined as unknown as AgentSession };
 		let unsubscribe: (() => void) | undefined;
@@ -288,6 +309,7 @@ export class NodeRuntime {
 			const usage = session.getContextUsage();
 			this.opts.graph.touch(nodeId, usage?.tokens ?? undefined);
 			entry.lastUsed = Date.now();
+			entry.stamp = fileStamp(session.sessionFile);
 			const result: NodeTurnResult = {
 				nodeId,
 				slug: node.slug,
@@ -307,6 +329,7 @@ export class NodeRuntime {
 		} finally {
 			unsubscribe?.();
 			this.active = undefined;
+			lock.release();
 			if (finished) this.opts.onTurnEnd?.(this.opts.graph.getNode(nodeId) ?? node, finished);
 		}
 	}

@@ -9,7 +9,7 @@
  * identifiers only: it never prints summaries, briefs or session contents. Only classify-sessions
  * and reassign-sessions --match read session text, locally, and print ids and hit counts.
  */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { GraphStore } from "../core/graph/store.ts";
 import type { LifecycleEventRow, NodeRow } from "../core/graph/types.ts";
@@ -29,6 +29,7 @@ import {
 	staleSummaries,
 	undoRepairById,
 } from "../core/lifecycle/repair.ts";
+import { lockHolder, nodeLockName } from "../core/lock.ts";
 import { logEvent } from "../core/log.ts";
 import { hubPaths } from "../core/paths.ts";
 import { BdClient, BdMissingError } from "../core/tasks/bd.ts";
@@ -67,6 +68,9 @@ const USAGE = `pi-one-admin — graph repairs (recorded, undoable)
                                         sort the node's sessions by topic (ids and counts only)
   stale-summaries <slug>                refresh the node's summary on the next pass
   show <slug> [--json]                  structural facts of a node (no summaries)
+  sessions [--json] [--all]             the sessions you can jump into: each node's own pi session
+                                        and its Claude Code sessions, newest first (M-m J in Emacs);
+                                        --all includes archived nodes
   undo <change-id>                      revert a change made by this tool
 
 Patterns are case-insensitive regular expressions matched against whole words of the user and
@@ -150,6 +154,51 @@ export function structure(graph: GraphStore, n: NodeRow) {
 		mergedInto: n.merged_into ? (graph.getNode(n.merged_into)?.slug ?? n.merged_into) : null,
 		lastActive: n.last_active,
 	};
+}
+
+/** A session the user can open directly (Emacs M-m J): a node's live pi session or a Claude Code session. */
+export interface JumpSession {
+	node: string;
+	title: string;
+	private: boolean;
+	tool: "pi" | "claude";
+	id: string;
+	cwd: string;
+	path: string;
+	updated: string | null;
+	/** Someone has the node's own session open, or the hub runs a turn in it (pi only). */
+	open?: string;
+}
+
+/** The id in a pi session file's header line. */
+function piSessionHeader(path: string): { id?: string; cwd?: string } {
+	try {
+		const first = readFileSync(path, "utf8").split("\n", 1)[0]!;
+		const h = JSON.parse(first) as { type?: string; id?: string; cwd?: string };
+		return h.type === "session" ? { id: h.id, cwd: h.cwd } : {};
+	} catch {
+		return {};
+	}
+}
+
+const mtime = (path: string) => (existsSync(path) ? statSync(path).mtime.toISOString() : null);
+
+export function jumpSessions(g: GraphStore, opts: { all?: boolean } = {}): JumpSession[] {
+	const out: JumpSession[] = [];
+	for (const n of g.listNodes(opts.all ? {} : { status: ["active", "dormant"] })) {
+		if (n.merged_into) continue;
+		const base = { node: n.slug, title: n.title, private: g.isPrivate(n.id) };
+		if (n.session_file && existsSync(n.session_file)) {
+			const h = piSessionHeader(n.session_file);
+			const lock = lockHolder(nodeLockName(n.id));
+			if (h.id) out.push({ ...base, tool: "pi", id: h.id, cwd: h.cwd ?? n.cwd ?? "", path: n.session_file, updated: mtime(n.session_file), ...(lock ? { open: `${lock.owner} pid ${lock.pid}` } : {}) });
+		}
+		for (const src of g.sessionSources(n.id)) {
+			if (src.tool !== "claude" || !src.session_id) continue;
+			out.push({ ...base, tool: "claude", id: src.session_id, cwd: src.cwd, path: src.path, updated: mtime(src.path) ?? src.updated_at });
+		}
+	}
+	return out.sort((a, b) => (b.updated ?? "").localeCompare(a.updated ?? ""));
 }
 
 /** One line per session: ids, verdict and counts, never text. */
@@ -268,6 +317,12 @@ export async function main(
 				const s = structure(g, n);
 				if (f.has("json")) io.out(JSON.stringify(s, null, 2));
 				else for (const [k, v] of Object.entries(s)) io.out(`${k.padEnd(22)} ${Array.isArray(v) ? v.join(", ") || "-" : (v ?? "-")}`);
+				return 0;
+			}
+			case "sessions": {
+				const list = jumpSessions(g, { all: f.has("all") });
+				if (f.has("json")) io.out(JSON.stringify(list, null, 2));
+				else for (const j of list) io.out(`${j.node.padEnd(24)} ${j.tool.padEnd(6)} ${j.id.slice(0, 8)}  ${(j.updated ?? "").slice(0, 16).replace("T", " ")}${j.open ? `  (open: ${j.open})` : ""}  ${j.cwd}`);
 				return 0;
 			}
 			case "undo": {

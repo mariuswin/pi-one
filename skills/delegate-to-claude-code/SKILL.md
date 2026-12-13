@@ -41,16 +41,19 @@ Claude Code starts cold. Put everything it needs into `prompt`:
    Never ask for "plausible", "realistic" or "typical" references or values. A citation nobody
    opened must be declared an assumption in the artefact, not dressed as a real one.
 
-When the work depends on external documents, fetch them yourself first and put the excerpts in
-the brief: Claude Code's sandbox often cannot get past 403s, paywalls or JavaScript-only pages.
-Do not send a follow-up job at sources a job has already failed to fetch.
+Claude Code has web search and web fetch. When the work depends on external documents, say so
+in the brief and let it research: it must report every URL it actually opened, with the excerpt
+it relies on, and mark the rest `from memory`. You review those sources; you do not redo the
+research. Only when a job reports that a source is unreachable for it (403, paywall,
+JavaScript-only page) fetch that one yourself and hand over the excerpt; do not send another job
+at the same source.
 
 Pass the user's request through faithfully. Do not invent requirements, and do not drop ones the
 user gave. If the request is ambiguous in a way that changes the result, ask the user before
 delegating instead of letting Claude Code guess.
 
-Never include secrets, and never include content from private nodes, private folders or notes
-vaults: Claude Code is an external model.
+Never include secrets, and never include content from private nodes or private folders: Claude
+Code is an external model.
 
 ## Options
 
@@ -85,6 +88,8 @@ vaults: Claude Code is an external model.
   grep for the markers, the test log) rather than trusting the self-report.
 - Report to the user in a few lines: what was done, what is verified, what is open, and any
   decision they need to make. Mention the job id.
+- When the user and Claude Code start going back and forth on one piece of work, suggest that the
+  user jump into that session (`M-m J` in Emacs) instead of relaying each round through you.
 - Big or risky follow-ups (deleting data, pushing, publishing) go back to the user first.
 
 ## Example

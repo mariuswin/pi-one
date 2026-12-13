@@ -4,7 +4,7 @@ import { hubDir } from "./paths.ts";
 
 export interface LockInfo {
 	pid: number;
-	/** Who holds it: "tui" (a pi hub session) or "gui" (pi under hubd). */
+	/** Who holds it: "tui" (a pi hub session), "gui" (pi under hubd) or "direct" (a node's own session). */
 	owner: string;
 	since: string;
 }
@@ -19,6 +19,9 @@ function alive(pid: number): boolean {
 }
 
 export const lockPath = (name: string) => join(hubDir(), `${name}.lock`);
+
+/** Held while the user works in a node's own session (pi opened on it, e.g. by `M-m J` in Emacs). */
+export const nodeLockName = (nodeId: string) => `node-${nodeId}`;
 
 /** The live holder of a lock, if any (stale locks of dead processes are ignored). */
 export function lockHolder(name: string): LockInfo | undefined {

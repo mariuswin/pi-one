@@ -11,7 +11,7 @@
     {
       packages = forAll (pkgs: rec {
         bd = pkgs.callPackage ./nix/bd.nix { };
-        # hubd and the web GUI (the VS Code extension starts it).
+        # hubd, the web GUI (the VS Code extension starts it) and pi-one-admin.
         pi-one-hubd = pkgs.callPackage ./nix/pi-one-hubd.nix { };
         default = bd;
       });

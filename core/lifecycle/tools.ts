@@ -10,7 +10,7 @@ export function lifecycleTools(hub: Hub): ToolDefinition[] {
 			name: "graph_changes",
 			label: "Graph changes",
 			description:
-				"What the automatic session management did to the nodes (merged, split, compacted, set dormant, archived), newest first, " +
+				"What the automatic session management did to the nodes (merged, compacted, archived; older entries may show split or dormant), newest first, " +
 				"with ids for graph_undo. Use it when the user asks what happened to a session or node.",
 			promptSnippet: "List automatic changes to the node graph",
 			parameters: Type.Object({

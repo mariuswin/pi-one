@@ -1,5 +1,5 @@
 /**
- * pi-one in VS Code: webview panels built from the same React code as the desktop GUI — the chat
+ * pi-one in VS Code: webview panels built from the same React code as the browser GUI — the chat
  * (the hub and its nodes; gui/src/webview.tsx → media/webview.js) and the node graph
  * (gui/src/graphview.tsx → media/graph.js). The pages talk to hubd directly; the extension only
  * finds (or starts) hubd, builds the pages, opens files they point at and carries a node click

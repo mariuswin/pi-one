@@ -71,7 +71,7 @@ export class Hub {
 	readonly runtime: NodeRuntime | undefined;
 	/** Markdown task lists; started by the hub extension in hub mode only. */
 	readonly views: TaskViews;
-	/** Automatic session management: summaries, split, compaction, dormant/archive, merge. */
+	/** Automatic session management: summaries, compaction, same-folder merge. */
 	readonly lifecycle: Lifecycle;
 	/** Delegations to Claude Code and the other harnesses, running in the background (queued per session, parallel across sessions). */
 	readonly claude: ClaudeJobs;

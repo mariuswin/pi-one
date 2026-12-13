@@ -1,3 +1,4 @@
+import type { Model } from "@earendil-works/pi-ai";
 import { realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +46,10 @@ export class HubState {
 	streaming = false;
 	/** Releases the single-hub lock. */
 	releaseLock: (() => void) | undefined;
+	/** Set in a private node's own session when its trusted model is not usable: input is refused. */
+	blockInput: string | undefined;
+	/** A private node's own session stays on this model (its private class). */
+	pinnedModel: Model<any> | undefined;
 
 	constructor(readonly pi: ExtensionAPI) {}
 

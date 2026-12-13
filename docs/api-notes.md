@@ -7,7 +7,6 @@ Verified on 2026-12-11 with:
 | pi (`@earendil-works/pi-coding-agent`) | 1.8.0 | peer dependency, host provides it |
 | Node | 24.x (pi requires ≥ 22.19) | `node:sqlite` is used, no native modules |
 | Beads (`bd`) | 1.4.0 | Dolt backend; 1.3.x → 1.4 is a one-way schema migration |
-| clingo-wasm | 0.6.0 (clingo 5.8.1) | runs in a `worker_threads` worker |
 | Obsidian Tasks | 8.7.0 (format reference) | Dataview field format |
 
 Spike scripts live in `spikes/`. They use pi's faux provider, so they need no API key.
@@ -46,7 +45,7 @@ Shared state to keep separate per node session:
 
 `DefaultResourceLoader` options:
 - `extensionsOverride: (base) => ({ ...base, extensions: base.extensions.filter(e => !isHub(e.path)) })` removes the hub extension.
-- `extensionFactories: [nodeToolsExtension]` adds the shared tools (`remember`, `task_*`, `notes_search`) as an inline extension.
+- `extensionFactories: [nodeToolsExtension]` adds the shared tools (`remember`, `task_*`, `past_sessions`) as an inline extension.
 - Skills, prompt templates, context files and other extensions load normally.
 
 Verified: the filtered file extension's tool is absent, the inline tool is present (`read,bash,edit,write,shared_tool`).
@@ -96,7 +95,7 @@ Verified in the TUI:
 | Deadline not before a blocker's deadline | **no** | checked by the wrapper |
 | `ready` = open, no open blockers, not deferred | yes (`bd ready`) | uses `bd ready` |
 
-`bd supersede` closes an issue even if it is blocked. The hub uses it only for rule-derived replacements.
+`bd supersede` closes an issue even if it is blocked. The hub does not use it.
 
 ### 10. Events / "became ready"
 
@@ -111,19 +110,6 @@ Deleting: `bd delete --force` hard-deletes. The wrapper never calls it. "Superse
 `fs.watch(dir)` on the directory, not on the file: editors (vim, Obsidian) save via rename, which breaks a file watch. Events are debounced (100–300 ms), then the file is read and its SHA-256 is compared with the hash of the last version the hub wrote. Equal hash → own write, ignored. Verified for in-place writes, atomic rename saves and write bursts (`spikes/s11-watch.ts`). Recursive watching is not needed, since the hub watches only its own view directories. Node's `fs.watch` uses inotify on Linux and FSEvents on macOS.
 
 Obsidian Tasks constraints: ids allow only `[A-Za-z0-9_-]`, so `hub-abc.1` is written as `hub-abc_1` (Beads never uses `_`). Dates are `YYYY-MM-DD`; the done date field is `completion::`.
-
-## clingo-wasm
-
-### 12. Cautious, brave, optimization, timeout, abort
-
-- `run(program, models, options)` → `ClingoResult | ClingoError`.
-- Brave: `run(p, 0, ["--enum-mode=brave"])`; cautious: `["--enum-mode=cautious"]`. The **last** witness holds the consequences.
-- Optimization: `run(p, 0, ["--opt-mode=optN"])` → `Result: "OPTIMUM FOUND"`, `Models.Optimal` = number of optimal models at the end of the witness list. With `models = 1`, optimality is not guaranteed.
-- Errors: `{ Result: "ERROR", Error }` for syntax errors, unsafe variables and unknown options.
-- `--time-limit` is accepted but **ignored**. Timeout and abort use `restart()`, which terminates the worker; the pending `run` resolves with `Error: "Aborted by restart()."`, and the next `run` starts a fresh worker (≈120 ms). `--solve-limit=<conflicts>` gives a deterministic budget (`Result: "UNKNOWN"`).
-- Solving does not block the event loop. There is one worker per process, so the wrapper serializes runs.
-
-Spike: `spikes/s12-clingo.mjs`.
 
 ## Privacy boundary (added after phase 1)
 

@@ -1,5 +1,6 @@
 # pi-one-hubd: hubd (the hub's local server, which runs the hub as `pi --mode rpc`) plus the web
-# GUI it serves, built hermetically from the flake source. The VS Code extension starts it.
+# GUI it serves, and pi-one-admin, built hermetically from the flake source. The VS Code extension
+# starts pi-one-hubd; Emacs (M-m J) runs `pi-one-admin sessions`.
 #
 #   web     the React/Vite GUI (gui/ -> dist), served by hubd
 #   hub     pi-one's TypeScript sources (hubd, core, extension, kinds …) with their node_modules
@@ -11,6 +12,7 @@
   buildNpmPackage,
   nodejs_24,
   writeShellApplication,
+  symlinkJoin,
 }:
 
 let
@@ -62,7 +64,7 @@ let
       filter = path: _type: !(lib.hasPrefix (toString ../gui) path) && !(lib.hasPrefix (toString ../test) path);
     };
     nodejs = nodejs_24;
-    npmDepsHash = "sha256-FHopyKgkIfSTqP/JrsjrL/yXEcfIqQnd8wOkaGgajUo=";
+    npmDepsHash = "sha256-0pO5KLX5XuC6r74HUmf9ndMfUETF/QsUXt5X+2w4yN8=";
     dontNpmBuild = true;
     # hubd imports the pi SDK, which is a dev/peer dependency of the extension package.
     dontNpmPrune = true;
@@ -73,18 +75,32 @@ let
       runHook postInstall
     '';
   };
+  hubd = writeShellApplication {
+    name = "pi-one-hubd";
+    text = ''
+      export PI_ONE_GUI_DIST="''${PI_ONE_GUI_DIST:-${web}}"
+      exec ${nodejs_24}/bin/node --experimental-transform-types --no-warnings ${hub}/share/pi-one/hubd/main.ts "$@"
+    '';
+  };
+  # Graph repairs and `pi-one-admin sessions` (the list Emacs's M-m J jumps from).
+  admin = writeShellApplication {
+    name = "pi-one-admin";
+    text = ''
+      exec ${nodejs_24}/bin/node --experimental-transform-types --no-warnings ${hub}/share/pi-one/bin/pi-one-admin.ts "$@"
+    '';
+  };
 in
-(writeShellApplication {
-  name = "pi-one-hubd";
-  text = ''
-    export PI_ONE_GUI_DIST="''${PI_ONE_GUI_DIST:-${web}}"
-    exec ${nodejs_24}/bin/node --experimental-transform-types --no-warnings ${hub}/share/pi-one/hubd/main.ts "$@"
-  '';
-}).overrideAttrs (old: {
-  passthru = (old.passthru or { }) // { inherit web hub; };
-  meta = (old.meta or { }) // {
-    description = "pi-one hubd: the hub's local server and web GUI";
+symlinkJoin {
+  name = "pi-one-hubd-${version}";
+  paths = [
+    hubd
+    admin
+  ];
+  passthru = { inherit web hub; };
+  meta = {
+    description = "pi-one hubd (the hub's local server and web GUI) and pi-one-admin";
     license = lib.licenses.mit;
     platforms = lib.platforms.linux;
+    mainProgram = "pi-one-hubd";
   };
-})
+}

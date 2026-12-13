@@ -1,18 +1,19 @@
 # pi-one
 
-**Automatic session management for pi and Claude Code.** You talk to one session, the **hub**.
-pi-one decides which session the work belongs in, creates that session when there is none, and
-keeps every session small and focused. You stop juggling sessions, folders and context by hand.
+**One assistant over all your pi and Claude Code sessions.** You talk to one session, the
+**hub**. It knows every project you work on, routes questions and work to the right session,
+delegates coding to Claude Code, keeps tasks across projects, and lets you jump into any of
+those sessions yourself when you want to work there directly.
 
 > [!WARNING]
 > **Experimental software — under active development and unstable.** It is, however,
 > the author's daily driver: expect rough edges and breaking changes, not abandonment.
 
 pi-one is a [pi](https://github.com/earendil-works/pi) package. Below the hub lives a graph of
-ordinary pi sessions, the **nodes**: one per repository, project, area or notes vault. Each node
-keeps its own context and tools; the hub keeps a one-line summary of each of them.
+ordinary sessions, the **nodes**: one per repository, project or area. Each node keeps its own
+context and tools; the hub keeps a one-line summary of each of them.
 
-## What it does automatically
+## What it does
 
 - **Takes over your existing sessions.** On the first start it reads all pi and Claude Code
   sessions on the machine and groups them by project folder into a tree of nodes (sub-folders
@@ -20,39 +21,29 @@ keeps its own context and tools; the hub keeps a one-line summary of each of the
   sessions stay readable for that node.
 - **Routes your messages.** Without commands, the hub answers itself, asks a node and combines
   the replies, hands the conversation over to a node, or delegates a bigger coding job to Claude
-  Code in the project's folder, continuing that project's Claude Code session. Claude Code is
-  one harness among others: any CLI coding agent (Codex, …) can be configured in
-  `~/.pi/hub/harnesses.json` ([docs/harnesses.md](docs/harnesses.md)).
+  Code in the project's folder, continuing that project's Claude Code session. Jobs run in the
+  background; their results come back into the hub conversation.
+- **Lets you jump in.** Every node's own pi session and its Claude Code sessions can be opened
+  directly (in Emacs: `M-m J`, see below). While you work there, the hub stays out of that
+  session, and it picks up what you did when you come back.
+- **Shares tasks across projects.** Tasks live in one [Beads](https://github.com/gastownhall/beads)
+  database for all nodes, so the hub can tell you what is ready anywhere, and a finished task in
+  one project unblocks the ones that wait for it in another.
 - **Creates sessions when needed.** Work that fits no node gets a new one; a folder that already
-  has a node reuses it (or brings an archived one back) instead of creating a duplicate.
-- **Keeps summaries current.** After every node turn the hub did not watch (a question it sent, a
-  delegated task) and whenever you leave a node, a cheap model rewrites the node's one-line and
-  short summary in the background. The hub routes by these summaries.
-- **Compacts long sessions.** When a node's context passes a size limit (100k tokens or 60 % of the
-  window), the node gets a fresh session that starts with a handover brief; the old session stays
-  readable for it.
-- **Splits mixed sessions.** When a long session turns out to cover clearly separate projects, each
-  project becomes a child node that starts with its part of the story.
-- **Merges duplicates.** Two nodes for the same folder become one; topic nodes without a folder that
-  a model finds to cover the same work (checked at most once a day) too. The merged node's sessions,
-  child nodes, notes and folder access move over.
-- **Retires quiet nodes.** After 14 days without activity a node becomes *dormant*, after 90 days
-  *archived*, unless it still has open tasks, active child nodes or is a notes vault. Using a dormant
-  node wakes it up; the hub brings an archived one back when you want to work in it again.
+  has a node reuses it instead of creating a duplicate.
+- **Keeps summaries current and sessions small.** After node turns the hub did not watch, a cheap
+  model rewrites the node's summary in the background. When a node's context passes a size limit
+  (100k tokens or 60 % of the window), the node gets a fresh session that starts with a handover
+  brief; the old one stays readable. Two nodes of the same folder are merged.
 - **Keeps private things private.** Nodes in folders you marked private are private
   automatically: summarized and run only by your trusted model, invisible to the other nodes, and
   never merged with non-private nodes.
 
-**Nothing is deleted, and you can see and undo everything.** pi-one never changes or deletes a
-session file; the session management only changes entries in its own database. Each change shows a
-short notice, is listed by `/changes` (or ask the hub "what happened to my sessions?") and can be
-reverted with `/undo <id>` or by asking the hub. The node you are working in is never touched.
-Limits and switches (`"auto": false` turns everything but the summaries off) live in
-`~/.pi/hub/lifecycle.json`; see [docs/architecture.md](docs/architecture.md#automatic-session-management).
-
-Because everything lives in one graph, the nodes also share tasks (Beads), rules (clingo rule
-packs) and notes vaults: an insight or a finished task in one project reaches every node that
-depends on it.
+**Nothing is deleted, and you can undo the session management.** pi-one never changes or deletes
+a session file; it only changes entries in its own database. Each change is listed by `/changes`
+(or ask the hub) and can be reverted with `/undo <id>`. A node in use is never touched. Limits and
+switches (`"auto": false` keeps only the summaries) live in `~/.pi/hub/lifecycle.json`; see
+[docs/architecture.md](docs/architecture.md#automatic-session-management).
 
 ## Install
 
@@ -71,7 +62,11 @@ runs node shells and Claude Code without isolation.
 
 ## Start
 
-Run `pi`. On the first start the hub asks two things:
+The hub is a pi session started on purpose: `pi --hub` in a terminal, or pi with
+`PI_ONE_HUB=1` in its environment (that is how an editor starts it). Any other pi session is
+plain pi, unless it is a node's own session. Only one hub runs at a time.
+
+On the first start the hub asks two things:
 
 1. **Which folders are private** (pre-selected: Documents, Pictures, Downloads …).
 2. **Whether to import your existing pi and Claude Code sessions.** Each project folder becomes a
@@ -79,76 +74,63 @@ Run `pi`. On the first start the hub asks two things:
    node. Session files are never changed.
 
 Then just talk to the hub. Commands are optional: `/hub` always brings you back, `/graph` shows
-the tree. For Claude Code delegation, a bundled skill tells the hub how to brief it; it runs
-headless in the node's sandbox.
+the tree. For Claude Code delegation, a bundled skill tells the hub how to brief it; Claude Code
+runs headless in the node's sandbox.
 
-## GUI
+### In Emacs (agent-shell)
+
+With [agent-shell](https://github.com/xenodium/agent-shell), `pi-acp` and `claude-agent-acp`:
+
+- **the hub**: an agent-shell config that runs `pi-acp` with `PI_ONE_HUB=1` and continues the
+  hub's last session (its file is in `~/.pi/hub/state.json`);
+- **jumping in**: `pi-one-admin sessions --json` lists every node's own pi session and its Claude
+  Code sessions, newest first, with their folders and whether one is open. Open the chosen one with
+  `agent-shell--start :session-id <id> :cwd <folder>` and the pi or Claude Code config.
+
+The author's configuration does exactly this (`M-m U` for the hub, `M-m J` to jump); it lives in
+a literate Emacs config, the section "pi-one: the hub (M-m U) and its sessions (M-m J)".
+
+A node's own pi session runs on that node's model class (a private node only on the `private`
+model and without web tools). While it is open it holds the node's lock: the hub sends no turns
+there and does not compact it.
+
+### In a terminal
+
+`pi --hub` for the hub; `pi --session <file>` on a node's session file (from
+`pi-one-admin sessions`) to work in a node directly; `claude --resume <id>` in the node's folder
+for one of its Claude Code sessions.
+
+## GUI (optional)
 
 ![pi-one in VSCodium: the node graph and a node's chat next to the editor](docs/images/vscode-graph-chat.png)
 
 *VSCodium with the graph panel and the chat of one node (demo data).*
 
-**The main way to use pi-one with a GUI is inside VS Code or VSCodium**, through the extension in
-[`vscode/`](vscode/README.md). That is where development goes first. The editor brings the file
-explorer, search, git and diffs; pi-one adds the chat and the node graph next to them. The desktop
-window further down is a nice extra built from the same code, not the main target.
-
-### In VS Code / VSCodium
-
-- **Chat panel** (**pi-one: Open chat**): the hub chat and every node's session. The hub's
-  thinking stays hidden and tool use shows as short chips. You get Markdown with Mermaid diagrams
-  and code, and the model and effort in the composer. Paths in the chat (`src/a.ts:12`) open in
-  the editor; Alt-click shows the file's git diff. Clicking a delegated job (Claude Code or
-  another harness) opens that job's conversation in the node's Agents tab.
-- **Graph panel** (**pi-one: Open Graph View**): all nodes as a live graph. Clicking a node opens
-  it in the chat panel.
-
-Build and install it from a checkout:
+The extension in [`vscode/`](vscode/README.md) adds the hub chat and a live node graph to VS Code
+or VSCodium. It talks to `hubd`, a small local server (only on 127.0.0.1, with a session token)
+that runs the hub as `pi --mode rpc`; the extension starts one when none runs.
 
 ```sh
-npm run vscode:package                       # → vscode/pi-one.vsix (with Nix: nix develop -c npm run vscode:package)
+npm run vscode:package                          # → vscode/pi-one.vsix (with Nix: nix develop -c npm run vscode:package)
 codium --install-extension vscode/pi-one.vsix   # or: code --install-extension …
 ```
 
-Then run **pi-one: Open chat** from the command palette. It uses a running hubd or starts one
-(`pi-one-hubd`, a checkout, or the desktop app). Details: [vscode/README.md](vscode/README.md).
-
-### Desktop window (optional)
-
-A standalone window (Tauri) with everything in one place:
-- the hub chat;
-- a graph view of all nodes (force layout or tree), and a tree in the sidebar;
-- node tabs with the node's session and its Claude Code and other harness sessions (read the
-  transcript, continue headless);
-- the node's Markdown files in a WYSIWYG editor (images, Mermaid diagrams, math);
-- the session management changes, with undo.
-
-It is a nice extra for working without an editor. Features land in the VS Code extension first.
-
-From a checkout on Linux with Nix:
-
-```sh
-bin/pi-one-gui           # builds the web GUI and the window on first use, then opens it
-```
-
-Without the native window: `npm run gui:build` once, then `npm run gui` opens it in your browser.
-Either way, a small local server (`hubd`, only on 127.0.0.1, with a session token) runs the hub as
-`pi --mode rpc`. The VS Code panels use the same server.
-
-Only one hub runs at a time: while a GUI is open, `pi` in a terminal says so instead of starting
-a second hub (and the other way round). `pi install` does not build the GUI; use a checkout
-for it.
+The same web GUI also runs in a browser: `npm run gui:build` once, then `npm run gui`. On Nix,
+`nix build .#pi-one-hubd` gives `pi-one-hubd` and `pi-one-admin`.
 
 ## Security
 
 pi-one assumes your hub runs on a model you trust and that nodes may run on external models
-(configured in `~/.pi/hub/models.json`, with a `private` class for the trusted one). Private folders,
-notes vaults, hidden files of your home folder (`.ssh`, `.config`, …) and secret files (`.env`,
-keys) are never readable for nodes on external models; private nodes run only on the private
-model. Nodes write only inside their own folder and ask you before writing anywhere else. Their
-shell, and Claude Code when the hub delegates to it, run in a bubblewrap sandbox that sees only the
-node's folder and has no API keys in its environment. Every node turn is logged with the model it used. Nodes still have network access, so
-whatever a node may read can leave the machine through its model. Details:
+(configured in `~/.pi/hub/models.json`, with a `private` class for the trusted one; the hub
+switches itself to it). Private folders, hidden files of your home folder (`.ssh`, `.config`, …)
+and secret files (`.env`, keys) are never readable for nodes on external models; private nodes
+run only on the private model. Nodes write only inside their own folder and ask you before
+writing anywhere else. Their shell, and Claude Code when the hub delegates to it, run in a
+bubblewrap sandbox that sees only the node's folder and has no API keys in its environment.
+Every node turn is logged with the model it used. Nodes still have network access, so whatever
+a node may read can leave the machine through its model. A node's own session that you open
+directly runs as plain pi in that folder (no sandbox); only its model and, for private nodes,
+its web tools are set by pi-one. Details:
 [docs/architecture.md](docs/architecture.md#privacy-and-security).
 
 ## Models
@@ -160,7 +142,7 @@ whatever a node may read can leave the machine through its model. Details:
   "strong":  { "provider": "anthropic", "model": "claude-opus-5-5" },
   "medium":  { "provider": "openai", "model": "gpt-5" },
   "cheap":   { "provider": "openrouter", "model": "google/gemini-2.5-flash" },
-  "private": { "provider": "my-tee-provider", "model": "some-tee-model" }
+  "private": { "provider": "my-tee-provider", "model": "some-tee-model", "thinking": "medium" }
 }
 ```
 
@@ -168,20 +150,16 @@ Without it, everything uses the model selected in pi.
 
 ## More
 
-- [docs/architecture.md](docs/architecture.md): all commands and tools, tasks with Beads and the
-  Markdown view, rule packs and `/plan week`, notes vaults, privacy details, files, data model,
-  development.
-- [docs/rule-packs.md](docs/rule-packs.md): writing rule packs for the clingo engine.
-- [docs/api-notes.md](docs/api-notes.md): what we learned about pi, Beads and clingo.
+- [docs/architecture.md](docs/architecture.md): commands and tools, tasks with Beads and the
+  Markdown view, privacy details, files, data model, development.
+- [docs/harnesses.md](docs/harnesses.md): how delegated jobs run (lanes, sessions, results).
+- [docs/api-notes.md](docs/api-notes.md): what we learned about pi and Beads.
 
 ## Roadmap
 
 - **Next:** a `with_secret` tool (keys from your keystore go straight into a command, the model
-  only sees names) and GitHub tools on top of it; Claude Code sessions as focusable nodes; moving
-  open tasks along when nodes merge; merge suggestions for project nodes in different folders.
-- **GUI, next** (in the VS Code extension first): Claude Code in terminal tabs, drag and drop in
-  the graph and tree (move nodes, merge by dropping one on another).
-- **Later:** a daemon for laptop and server, Telegram, e-mail, scheduled jobs and self-extension.
+  only sees names) and GitHub tools on top of it; moving open tasks along when nodes merge.
+- **Later:** a daemon for laptop and server, Telegram, e-mail, scheduled jobs.
 
 ## License
 

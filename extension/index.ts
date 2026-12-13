@@ -3,11 +3,14 @@ import { homedir } from "node:os";
  * pi-one hub extension. Thin layer over core/: commands, routing, widget, rendering.
  *
  * Modes:
- * - hub:  a normal pi session. Input goes to the focused node, or to the hub model when nothing is focused.
- * - node: this pi session is a node's own session (opened with /open or `pi -r`). Only shared tools and /hub.
- * - off:  disabled with --no-hub.
+ * - hub:  started on purpose: `pi --hub`, PI_ONE_HUB=1 (Emacs agent-shell, M-m U) or under hubd. Input goes
+ *         to the focused node, or to the hub model when nothing is focused.
+ * - node: this pi session is a node's own session (M-m J in Emacs, /open or `pi -r`). Shared tools only; it
+ *         holds the node's lock so that the hub does not write the same session meanwhile.
+ * - off:  any other pi session, or --no-hub.
  */
 import { existsSync } from "node:fs";
+import type { Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { GraphError } from "../core/graph/store.ts";
@@ -23,7 +26,11 @@ import { FOCUS_ENTRY, HubState } from "./state.ts";
 import { registerPrivacyCommands, runOnboarding } from "./privacy.ts";
 import { registerHubTools } from "./hub-tools.ts";
 import { guiStream, registerGuiCommands, streamJobs } from "./gui.ts";
-import { acquireLock } from "../core/lock.ts";
+import { acquireLock, nodeLockName } from "../core/lock.ts";
+import type { Hub } from "../core/hub.ts";
+import { loadPolicy } from "../core/policy/access.ts";
+import { selectNodeTools } from "../core/policy/node-tools.ts";
+import { resolveModelClass, type ResolvableClass } from "../core/runtime/models.ts";
 import { attachTaskEvents, registerTaskCommands } from "./tasks.ts";
 
 const STATUS_WIDGET = "pi-one";
@@ -31,9 +38,43 @@ const STREAM_WIDGET = "pi-one-stream";
 const KEEP_TURNS = 6;
 const IDLE_DISPOSE_MS = 30 * 60_000;
 
+
+/** Switches this pi session to a model class of ~/.pi/hub/models.json (model and thinking level). */
+async function applyModelClass(pi: ExtensionAPI, ctx: ExtensionContext, cls: ResolvableClass): Promise<{ ok: boolean; model?: Model<any>; fallback?: string }> {
+	const r = resolveModelClass(cls, { getModel: (p: string, id: string) => ctx.modelRegistry.find(p, id) }, undefined);
+	const ok = r.model ? await pi.setModel(r.model) : false;
+	if (ok && r.thinking) pi.setThinkingLevel(r.thinking);
+	return { ok, model: ok ? r.model : undefined, fallback: r.fallback ?? (r.model && !ok ? `no key for ${r.model.provider}` : undefined) };
+}
+
+/**
+ * A node's own session (M-m J) runs like the hub would run it: on the node's model class, and a
+ * private node only on the trusted `private` model and without web tools. When that model is not
+ * available, a private node's session refuses input instead of falling back to pi's default.
+ */
+async function applyNodeClass(pi: ExtensionAPI, st: HubState, ctx: ExtensionContext, node: NodeRow, hub: Hub): Promise<void> {
+	const priv = hub.graph.isPrivate(node.id);
+	const r = await applyModelClass(pi, ctx, priv ? "private" : node.model_class);
+	const ok = r.ok;
+	if (priv) {
+		const { active } = selectNodeTools(
+			pi.getAllTools().map((t) => ({ name: t.name, own: true })),
+			{ kindTools: ["*"], extensionTools: ["*"], private: true, policy: loadPolicy().policy },
+		);
+		pi.setActiveTools(active);
+		// Kept there: a frontend's default model (agent-shell) or /model must not move it to another one.
+		st.pinnedModel = r.model;
+		if (!ok) {
+			st.blockInput = `${node.slug} is private and its model class "private" is not usable here (${r.fallback ?? "model not available"}). Set it in ~/.pi/hub/models.json, then reopen this session.`;
+			ctx.ui.notify(st.blockInput, "error");
+		}
+	} else if (!ok && r.fallback) ctx.ui.notify(`pi-one: ${node.slug} runs on pi's current model: ${r.fallback}.`, "warning");
+}
+
 export default function piOne(pi: ExtensionAPI): void {
 	const st = new HubState(pi);
-	pi.registerFlag("no-hub", { description: "Disable the pi-one hub for this session", type: "boolean", default: false });
+	pi.registerFlag("hub", { description: "Run this session as the pi-one hub (same as PI_ONE_HUB=1)", type: "boolean", default: false });
+	pi.registerFlag("no-hub", { description: "Disable pi-one for this session", type: "boolean", default: false });
 	registerRenderers(pi);
 	registerNodeCommands(pi, st);
 	registerTaskCommands(pi, st, slugCompletions(st));
@@ -53,10 +94,20 @@ export default function piOne(pi: ExtensionAPI): void {
 			st.mode = "node";
 			st.self = self;
 			for (const t of probe.sharedTools(self)) pi.registerTool(t);
-			ctx.ui.setStatus(STATUS_WIDGET, `◆ node ${self.slug} · /hub to go back`);
+			ctx.ui.setStatus(STATUS_WIDGET, `◆ node ${self.slug}`);
+			await applyNodeClass(pi, st, ctx, self, probe);
+			// While this session is open, the hub neither sends turns here nor compacts it.
+			const own = acquireLock(nodeLockName(self.id), "direct");
+			if (own.ok) st.releaseLock = own.release;
+			else {
+				const who = own.holder.owner === "direct" ? "another session of this node" : "the hub (a turn in this node)";
+				ctx.ui.notify(`pi-one: ${who} is running (pid ${own.holder.pid}). Wait until it is done before you continue here.`, "warning");
+			}
 			return;
 		}
 		await st.close();
+		const wanted = pi.getFlag("hub") === true || process.env.PI_ONE_HUB === "1" || !!process.env.PI_ONE_GUI;
+		if (!wanted) return;
 		// One hub at a time: the TUI and the GUI (pi under hubd) must not run node sessions together.
 		const lock = acquireLock("hub", process.env.PI_ONE_GUI ? "gui" : "tui");
 		if (!lock.ok) {
@@ -67,6 +118,9 @@ export default function piOne(pi: ExtensionAPI): void {
 		st.releaseLock = lock.release;
 		const hub = st.open(ctx, true);
 		st.mode = "hub";
+		// The hub sees every node, so it runs on the trusted model: the private class of models.json.
+		const model = await applyModelClass(pi, ctx, "private");
+		if (!model.ok) ctx.ui.notify(`pi-one: the hub could not switch to your private model (${model.fallback ?? "not set in ~/.pi/hub/models.json"}); it runs on pi's current model.`, "warning");
 		if (file) writeHubState({ hubSessionFile: file });
 		for (const t of hub.sharedTools(undefined)) pi.registerTool(t);
 		registerHubTools(pi, st);
@@ -146,6 +200,18 @@ export default function piOne(pi: ExtensionAPI): void {
 
 	pi.on("input", async (event, ctx) => {
 		st.ctx = ctx;
+		if (st.blockInput && event.source !== "extension") {
+			ctx.ui.notify(st.blockInput, "error");
+			return { action: "handled" };
+		}
+		const pinned = st.pinnedModel;
+		if (pinned && (ctx.model?.provider !== pinned.provider || ctx.model?.id !== pinned.id)) {
+			if (!(await pi.setModel(pinned))) {
+				ctx.ui.notify(`pi-one: this private node must run on ${pinned.provider}/${pinned.id}, which is not usable now.`, "error");
+				return { action: "handled" };
+			}
+			ctx.ui.notify(`pi-one: back on ${pinned.provider}/${pinned.id}; this node is private.`, "info");
+		}
 		if (st.mode !== "hub" || event.source === "extension") return { action: "continue" };
 		const focus = st.focus;
 		if (!focus) {
