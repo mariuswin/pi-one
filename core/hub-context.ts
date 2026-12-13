@@ -76,7 +76,7 @@ export function buildHubMap({ graph, focus, ready, tasksNote, changes = [], jobs
 		`## Focus\n${focus ? `${focus.slug} (${focus.kind})` : "none (you, the hub, are answering)"}`,
 		"",
 		"## Ready tasks",
-		...(ready.length ? ready.slice(0, 30).map((t) => `- ${t.id} ${t.title}${t.owner ? ` @${t.owner}` : ""}${t.due ? ` due ${t.due}` : ""}`) : [tasksNote ?? "(none)"]),
+		...(ready.length ? ready.slice(0, 30).map((t) => `- ${t.id} ${t.title}${t.owner ? ` @${t.owner}` : ""}${t.due ? ` due ${t.due}` : ""}${t.draft ? " (draft)" : ""}`) : [tasksNote ?? "(none)"]),
 		...(ready.length > 30 ? [`… and ${ready.length - 30} more (/ready)`] : []),
 	];
 	return out.join("\n");

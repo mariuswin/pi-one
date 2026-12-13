@@ -5,7 +5,7 @@ import type { NodeRow } from "../graph/types.ts";
 import type { Hub } from "../hub.ts";
 import { assertInScope, ok, ownerOf, scopeOf } from "../tools.ts";
 import type { TaskService } from "./service.ts";
-import { checkTaskSpec, taskBody } from "./standard.ts";
+import { checkTaskSpec, isDraft, parseTaskBody, taskBody } from "./standard.ts";
 import type { Task } from "./types.ts";
 
 export function formatTask(t: Task, closedIds?: Set<string>): string {
@@ -18,6 +18,7 @@ export function formatTask(t: Task, closedIds?: Set<string>): string {
 		t.parent ? `parent ${t.parent}` : "",
 		open.length && t.status !== "closed" ? `blocked by ${open.join(",")}` : "",
 		t.superseded ? "superseded" : "",
+		t.status !== "closed" && !t.superseded && isDraft(t.description) ? "draft" : "",
 	].filter(Boolean);
 	return `${box} ${t.id} ${t.title}${bits.length ? ` (${bits.join(", ")})` : ""}`;
 }
@@ -54,6 +55,9 @@ export function taskTools(hub: Hub, svc: () => Promise<TaskService>, owner: Node
 		"Use task_add for concrete, checkable work items; nest with parent and order with blocked_by instead of writing plans as prose.",
 		"Use task_link with type=blocks when one task must finish before another can start, also across nodes.",
 		"When a task_* call is rejected by a rule, explain the rule to the user instead of retrying blindly.",
+		"A task marked draft lacks a goal or done-when checks (the user wrote it in the Markdown view, or it predates the task standard). " +
+			"When the user works on it or asks about it, propose the missing parts in their words and write them with task_update once they agree. " +
+			"Never replace text the user wrote without asking.",
 	];
 	return [
 		{
@@ -88,6 +92,37 @@ export function taskTools(hub: Hub, svc: () => Promise<TaskService>, owner: Node
 					owner: node.slug, title: p.title.trim(), description: taskBody(spec), parent: p.parent, blockedBy: p.blocked_by, due: p.due, estimateMinutes: p.estimate_minutes,
 				});
 				return ok(`Created ${formatTask(t)}`, { task: t });
+			},
+		},
+		{
+			name: "task_update",
+			label: "Update task",
+			description:
+				"Change a task's title, deadline, or its text in the task standard (goal, done_when, context). Text fields given replace those parts; " +
+				"a draft needs goal and done_when together. The user sees and edits the same text in the Markdown view.",
+			promptSnippet: "Update a task: title, deadline, goal, done_when checks, context (completes drafts)",
+			parameters: Type.Object({
+				id: Type.String(),
+				title: Type.Optional(Type.String()),
+				goal: Type.Optional(Type.String()),
+				done_when: Type.Optional(Type.Array(Type.String())),
+				context: Type.Optional(Type.String({ description: "Replaces the context; empty string removes it" })),
+				due: Type.Optional(Type.String({ description: "Deadline YYYY-MM-DD; empty string removes it" })),
+			}),
+			async execute(_id, params) {
+				const p = params as { id: string; title?: string; goal?: string; done_when?: string[]; context?: string; due?: string };
+				const t = await taskInScope(p.id);
+				let description: string | undefined;
+				if (p.goal !== undefined || p.done_when !== undefined || p.context !== undefined) {
+					const old = parseTaskBody(t.description);
+					const spec = { goal: p.goal ?? old?.goal ?? "", doneWhen: p.done_when ?? old?.doneWhen ?? [], context: p.context ?? old?.context };
+					checkTaskSpec(p.title ?? t.title, spec);
+					description = taskBody(spec);
+				} else if (p.title !== undefined) checkTaskSpec(p.title, { goal: "-", doneWhen: ["-"] });
+				const u = await (await svc()).update(p.id, {
+					title: p.title?.trim(), description, due: p.due === undefined ? undefined : p.due.trim() || null,
+				});
+				return ok(`Updated ${formatTask(u)}`, { task: u });
 			},
 		},
 		{

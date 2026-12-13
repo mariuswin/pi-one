@@ -21,6 +21,7 @@ import { privateByPath, tooBroad } from "./policy/access.ts";
 import { logEvent } from "./log.ts";
 import { BD_VERSION, BdClient, BdMissingError } from "./tasks/bd.ts";
 import { TaskService } from "./tasks/service.ts";
+import { isDraft } from "./tasks/standard.ts";
 import { TaskViews } from "./tasks/views.ts";
 import { taskTools } from "./tasks/tools.ts";
 import { phase2Stubs, rememberTool } from "./tools.ts";
@@ -30,6 +31,8 @@ export interface ReadyTaskInfo {
 	title: string;
 	owner?: string;
 	due?: string;
+	/** No goal or done-when checks yet (core/tasks/standard.ts). */
+	draft?: boolean;
 }
 
 /** Events emitted by the hub core. UIs and the future daemon subscribe to them. */
@@ -98,7 +101,7 @@ export class Hub {
 		this.readyTasks = async () => {
 			try {
 				const ready = await (await this.tasks()).ready();
-				return { tasks: ready.map((t) => ({ id: t.id, title: t.title, owner: t.owner, due: t.due })) };
+				return { tasks: ready.map((t) => ({ id: t.id, title: t.title, owner: t.owner, due: t.due, draft: isDraft(t.description) })) };
 			} catch (e) {
 				return { tasks: [], note: e instanceof BdMissingError ? "(Beads/bd not installed: tasks disabled)" : `(tasks unavailable: ${(e as Error).message.split("\n")[0]})` };
 			}

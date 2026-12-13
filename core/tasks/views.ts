@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import type { GraphStore } from "../graph/store.ts";
 import { logEvent } from "../log.ts";
 import { hubPaths } from "../paths.ts";
-import { describe, diffView, type MdChange, parseTasks, renderTasks, type SnapshotTask } from "./markdown.ts";
+import { describe, diffView, type MdChange, parseTasks, renderTasks, type SnapshotTask, VIEW_FORMAT } from "./markdown.ts";
 import { TaskRuleError, type TaskService } from "./service.ts";
 
 interface Snapshot {
@@ -13,6 +13,8 @@ interface Snapshot {
 	tasks: Record<string, SnapshotTask>;
 	/** Rejected edits from the last user edit; shown until the user edits the file again. */
 	notices?: string[];
+	/** VIEW_FORMAT of the view it belongs to (missing: the first format, without task text). */
+	format?: number;
 }
 
 /** Where the task view of a node and its snapshot live (both named by slug). */
@@ -81,7 +83,7 @@ export class TaskViews {
 		mkdirSync(dirname(path), { recursive: true });
 		mkdirSync(hubPaths.snapshots(), { recursive: true });
 		// Snapshot first: the watcher compares the file hash with it to ignore our own write.
-		writeFileSync(this.snapPath(slug), JSON.stringify({ path, hash: sha(content), tasks: snapshot, notices } satisfies Snapshot, null, 1));
+		writeFileSync(this.snapPath(slug), JSON.stringify({ path, hash: sha(content), tasks: snapshot, notices, format: VIEW_FORMAT } satisfies Snapshot, null, 1));
 		const tmp = join(dirname(path), `.${basename(path)}.tmp`);
 		writeFileSync(tmp, content);
 		renameSync(tmp, path);
@@ -95,7 +97,7 @@ export class TaskViews {
 			const snap = this.readSnapshot(slug);
 			if (!snap || !existsSync(path)) return this.write(slug);
 			const content = readFileSync(path, "utf8");
-			if (sha(content) === snap.hash) return; // our own write
+			if (sha(content) === snap.hash) return snap.format === VIEW_FORMAT ? undefined : this.write(slug); // our own write (rewritten once in a newer format)
 			const svc = await this.tasks();
 			const current = new Map((await svc.list({ owner: slug, all: true })).map((t) => [t.id, t]));
 			const { changes, notices } = diffView(parseTasks(content), snap.tasks, current);
@@ -125,7 +127,7 @@ export class TaskViews {
 				await svc.reopen(c.id, "markdown");
 				return;
 			case "update":
-				await svc.update(c.id, { title: c.title, due: c.due }, "markdown");
+				await svc.update(c.id, { title: c.title, due: c.due, description: c.description }, "markdown");
 				return;
 			case "link":
 				await svc.link(c.dep, c.id, "blocks", "markdown");
@@ -136,7 +138,8 @@ export class TaskViews {
 			case "create": {
 				const parent = c.parent ?? (c.parentLine !== undefined ? created.get(c.parentLine) : undefined);
 				if (c.parentLine !== undefined && !parent) throw new Error("its parent line was not applied");
-				const t = await svc.add({ owner: slug, title: c.title, parent, due: c.due, blockedBy: c.dependsOn }, "markdown");
+				// Taken as written: without goal and checks it is a draft, which the hub completes with the user.
+				const t = await svc.add({ owner: slug, title: c.title, description: c.description, parent, due: c.due, blockedBy: c.dependsOn }, "markdown");
 				created.set(c.line, t.id);
 			}
 		}

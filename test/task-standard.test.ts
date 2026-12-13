@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { main, type OwnerLabels } from "../bin/pi-one-admin.ts";
 import { GraphStore } from "../core/graph/store.ts";
-import { checkTaskSpec, parseTaskBody, taskBody } from "../core/tasks/standard.ts";
+import { checkTaskSpec, isDraft, parseTaskBody, taskBody } from "../core/tasks/standard.ts";
 import type { NewTask, Task } from "../core/tasks/types.ts";
 import { tempLayout } from "./helpers.ts";
 
@@ -10,10 +10,15 @@ describe("task standard", () => {
 	it("writes goal, done-when checks and context, and reads them back", () => {
 		const spec = { goal: "Delegated jobs run as pi sessions.", doneWhen: ["npm run check passes", " a job resumes its lane "], context: "See core/harness." };
 		const body = taskBody(spec);
-		expect(body).toBe("Goal: Delegated jobs run as pi sessions.\n\nDone when:\n- [ ] npm run check passes\n- [ ] a job resumes its lane\n\nContext:\nSee core/harness.");
+		expect(body).toBe("Goal: Delegated jobs run as pi sessions.\n\nDone when:\n- npm run check passes\n- a job resumes its lane\n\nContext:\nSee core/harness.");
 		expect(parseTaskBody(body)).toEqual({ ...spec, doneWhen: ["npm run check passes", "a job resumes its lane"] });
 		expect(parseTaskBody(taskBody({ goal: "G", doneWhen: ["x"] }))).toEqual({ goal: "G", doneWhen: ["x"], context: undefined });
 		expect(parseTaskBody("free text from before the standard")).toBeUndefined();
+		// The first version stored checks as "- [ ]"; hand-written text may skip the blank lines.
+		expect(parseTaskBody("Goal: G\n\nDone when:\n- [ ] a\n- [x] b")?.doneWhen).toEqual(["a", "b"]);
+		expect(parseTaskBody("Goal: G\nDone when:\n- a\nContext: see x")).toEqual({ goal: "G", doneWhen: ["a"], context: "see x" });
+		expect(isDraft("Goal: G\nDone when:\n")).toBe(true);
+		expect(isDraft("")).toBe(true);
 	});
 
 	it("rejects tasks without a goal, without checks, or with a novel as title", () => {

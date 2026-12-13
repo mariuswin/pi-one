@@ -174,7 +174,7 @@ when a node's session opens; a privacy change reopens it. Tools that were turned
 | Tool | Purpose |
 | --- | --- |
 | `remember` | Store a fact, decision, todo, preference or property (`key`/`value`; no value = unknown). Rejects anything that looks like a secret. |
-| `task_add`, `task_link`, `task_ready`, `task_done`, `task_list`, `task_show` | Checked wrappers around `bd … --json`. |
+| `task_add`, `task_update`, `task_link`, `task_ready`, `task_done`, `task_list`, `task_show` | Checked wrappers around `bd … --json`; `task_add` and `task_update` write the [task standard](#the-task-standard). |
 | `past_sessions` | Earlier pi and Claude Code sessions of the node's project (after `/onboard`). |
 | `ask_node`, `handoff` | Interface only; implemented in phase 2. |
 
@@ -264,61 +264,84 @@ When a task is done and a task of **another** node becomes ready, the hub shows 
 ### The task standard
 
 Every task has the same shape (`core/tasks/standard.ts`), so any session, or you months later, can
-pick it up without the conversation it came from. `task_add` and `pi-one-admin task-add` refuse
-tasks without it:
+pick it up without the conversation it came from. You and the hub write the same thing:
 
 - **title**: imperative, the outcome in a few words (under 80 characters);
-- **goal**: one or two sentences, the outcome and why it matters, not the activity;
-- **done when**: checks someone else can verify (a command and its result, a test, a file, a
+- **Goal**: one or two sentences, the outcome and why it matters, not the activity;
+- **Done when**: checks someone else can verify (a command and its result, a test, a file, a
   behaviour you see), never "the agent says it is done";
-- **context** (optional): constraints, decisions already made, pointers (files, nodes, sessions,
+- **Context** (optional): constraints, decisions already made, pointers (files, nodes, sessions,
   tasks, URLs).
 
-The description is stored as Markdown:
+The title is the task line; the rest is the task's text, stored as Markdown:
 
 ```markdown
 Goal: Delegated coding jobs run as pi sessions.
 
 Done when:
-- [ ] a second job on the same lane continues the same pi session (test)
-- [ ] npm run check passes
+- a second job on the same lane continues the same pi session (test)
+- npm run check passes
 
 Context:
 core/harness/types.ts is the interface; claude.ts is the model to follow.
 ```
 
+The checks are plain bullets, not checkboxes: in the task view a checkbox line is a task.
+
+**Who writes what.** The hub is strict: `task_add` and `task_update` (and `pi-one-admin task-add`)
+refuse a task without a goal and at least one check. You are not: a task you write in the view
+is taken as written. Without a goal or checks it is a **draft** (marked `draft` in task lists
+and in the hub's ready list; so are tasks from before the standard). When you work on a draft or
+ask about it, the hub proposes the missing parts in your words and writes them with
+`task_update` once you agree; it never replaces your text without asking.
+
 Structure lives in Beads, not in the text: the owner node (`node:<slug>`) is where the work
-happens, a parent groups tasks (done only when its children are), `blocked_by` orders them, a due
-date only for a real deadline. A brief for a delegated job uses the same three parts.
+happens, a parent groups tasks (done only when its children are), `blocked_by` (`dependsOn` in
+the view) orders them, a due date only for a real deadline. A brief for a delegated job uses the
+same three parts.
 
 ```sh
 pi-one-admin task-add <slug> --title T --goal G --done D [--done D …] [--context C] \
   [--parent ID] [--blocked-by ID …] [--due YYYY-MM-DD]
 ```
 
-### Markdown view
+### Markdown view: where you write tasks
 
 Every node with tasks gets a generated file in the
 [Obsidian Tasks](https://publish.obsidian.md/tasks/) Dataview format:
-`~/.pi/hub/views/<slug>.md`.
+`~/.pi/hub/views/<slug>.md`. Under each open task its text stands indented one level deeper:
 
 ```markdown
-- [ ] Build v2  [id:: hub-kfo]  [dependsOn:: hub-f50]
-	- [ ] Write tests  [id:: hub-kfo_1]  [due:: 2026-12-20]
+- [ ] Add a pi harness for delegated jobs  [id:: hub-fka_1]  [due:: 2027-01-10]
+	Goal: Delegated jobs run as headless pi sessions in the node's sandbox.
+
+	Done when:
+	- a second job on the same lane continues the same pi session (test)
+	- npm run check passes
+	- [ ] Write the lane test  [id:: hub-fka_1_1]
 - [x] Design  [id:: hub-f50]  [completion:: 2026-12-11]
 ```
 
 Child ids like `hub-kfo.1` appear as `hub-kfo_1`, because Obsidian Tasks allows only letters, digits,
-`-` and `_` in ids.
+`-` and `_` in ids. Closed tasks show no text.
 
-You may edit the file. A watcher compares it with the last generated version and applies only
-unambiguous changes: checking or unchecking a box, a changed title or due date, a new line without
-an id (its indentation decides the parent), and added or removed `dependsOn` ids. Deleted lines,
-unknown ids, moved lines and anything that breaks a rule (such as a cycle) are **not** applied. They
-are listed in a notice block at the top of the file until your next edit, and the file is restored
-from Beads. If a task changed in Beads and in the file since the last sync, Beads wins. Markdown
-never deletes anything in Beads. Edits made while pi was not running are picked up at the next
-start.
+To add a task, write a line without an id, and its text below it if you like (tabs or 4 spaces
+deeper than the line); its indentation decides the parent:
+
+```markdown
+- [ ] Clean up the old GUI tasks
+	Goal: The task list shows only work that still matters.
+	Done when:
+	- no open task mentions the GUI, hubd or rule packs
+```
+
+A watcher compares the file with the last generated version and applies only unambiguous changes:
+checking or unchecking a box, a changed title, due date or text, a new line without an id, and
+added or removed `dependsOn` ids. Deleted lines, unknown ids, moved lines and anything that breaks a
+rule (such as a cycle) are **not** applied. They are listed in a notice block at the top of the file
+until your next edit, and the file is restored from Beads. If a task changed in Beads and in the
+file since the last sync, Beads wins. Markdown never deletes anything in Beads. Edits made while pi
+was not running are picked up at the next start of the hub.
 
 ## Model classes
 
