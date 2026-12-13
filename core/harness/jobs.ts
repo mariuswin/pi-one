@@ -11,10 +11,6 @@
  *   busy, else a new lane on the node's latest Claude Code session ("queue onto the same session").
  *   `session: "new"` opens a fresh lane (starts right away); a session id opens or joins the lane of
  *   that session.
- * - `worktree: true` gives a new lane its own git worktree (core/harness/worktree.ts): the session
- *   works on a branch in a separate checkout, so parallel lanes of one node do not touch each
- *   other's files. A worktree session is continued by its session id (it keeps its worktree);
- *   "continue" stays in the node's own folder.
  * - The checks of the claude_code tool (no private, no archived node) run at dispatch and again when
  *   a queued job starts, because the node may have changed meanwhile.
  * - Finished jobs are announced with the `finished` event; the hub extension feeds hub jobs back into
@@ -22,7 +18,6 @@
  */
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import type { NodeAccess } from "../policy/access.ts";
 import { runClaudeCode } from "../claude/code.ts";
 import type { NodeRow } from "../graph/types.ts";
 import type { Hub } from "../hub.ts";
@@ -32,7 +27,6 @@ import { nodeAccess } from "../policy/access.ts";
 import { ToolRuleError } from "../tools.ts";
 import { CLAUDE_ID } from "./claude.ts";
 import { type HarnessRegistry, loadHarnesses } from "./registry.ts";
-import { createWorktree, describeWorktree, inWorktrees, type Worktree, worktreeOf } from "./worktree.ts";
 import type { Harness, HarnessEvent, HarnessRunOptions, HarnessRunResult, PermissionMode } from "./types.ts";
 
 type ClaudePermissionMode = PermissionMode;
@@ -51,8 +45,6 @@ export interface JobRequest {
 	model?: string;
 	permissionMode?: ClaudePermissionMode;
 	origin: JobOrigin;
-	/** Run in a new git worktree of the node's repository (a new session on its own branch). */
-	worktree?: boolean;
 }
 
 /** A job as UIs and the hub see it (no prompt text beyond a short preview). */
@@ -77,8 +69,6 @@ export interface JobInfo {
 	resumes: boolean;
 	/** Lane key: jobs with the same lane run one after another. */
 	lane: string;
-	/** The git worktree the job works in (instead of the node's folder). */
-	worktree?: { path: string; cwd: string; branch: string };
 	/** 0 = at the head of its lane (running, or waiting for a free slot); n = n jobs before it. */
 	position: number;
 	/** Ids of the jobs before it in its lane. */
@@ -122,8 +112,6 @@ export interface HarnessJob {
 	model?: string;
 	permissionMode: ClaudePermissionMode;
 	lane: Lane;
-	/** The worktree it works in (the lane's). */
-	worktree?: Worktree;
 	state: JobState;
 	sessionId?: string;
 	/** Folder it runs in (set when it starts). */
@@ -151,8 +139,6 @@ interface Lane {
 	harness: string;
 	/** Session the next job continues; undefined = the next job starts a new session. */
 	sessionId?: string;
-	/** The lane's own git worktree (its session lives there). */
-	worktree?: Worktree;
 	jobs: HarnessJob[];
 	/** When a job was last dispatched to it (picks the default lane). */
 	touched: number;
@@ -211,12 +197,10 @@ export class HarnessJobs {
 		const harness = this.harness(req.harness);
 		const refused = this.refusal(req.node, harness);
 		if (refused) throw refused;
-		const lane = this.laneFor(req.node, harness, req.session, req.worktree);
+		const lane = this.laneFor(req.node, harness, req.session);
 		const seq = ++this.seq;
-		const id = `${harness.jobPrefix}-${seq}`;
-		if (req.worktree && !lane.worktree) lane.worktree = createWorktree(nodeAccess(this.hub.graph, req.node).root, req.node.slug, id);
 		const job: HarnessJob = {
-			id,
+			id: `${harness.jobPrefix}-${seq}`,
 			seq,
 			harness,
 			nodeId: req.node.id,
@@ -226,7 +210,6 @@ export class HarnessJobs {
 			model: req.model,
 			permissionMode: req.permissionMode ?? "auto",
 			lane,
-			worktree: lane.worktree,
 			state: "queued",
 			resumed: false,
 			createdAt: Date.now(),
@@ -238,7 +221,7 @@ export class HarnessJobs {
 		lane.jobs.push(job);
 		lane.touched = ++this.laneSeq;
 		this.lanes.set(lane.key, lane);
-		logEvent("routing", { action: "claude_dispatch", harness: harness.id, job: job.id, node: job.slug, origin: job.origin, lane: lane.key, ahead: ahead.length, worktree: !!lane.worktree });
+		logEvent("routing", { action: "claude_dispatch", harness: harness.id, job: job.id, node: job.slug, origin: job.origin, lane: lane.key, ahead: ahead.length });
 		this.pump();
 		this.events.emit("changed");
 		return { job, ahead, waitingForSlot: !ahead.length && job.state === "queued" };
@@ -306,7 +289,6 @@ export class HarnessJobs {
 			sessionId,
 			resumes: j.startedAt ? j.resumed : !!(idx > 0 || j.lane.sessionId),
 			lane: j.lane.key,
-			...(j.worktree ? { worktree: { path: j.worktree.path, cwd: j.worktree.cwd, branch: j.worktree.branch } } : {}),
 			position: Math.max(0, idx),
 			after: idx > 0 ? j.lane.jobs.slice(0, idx).map((x) => x.id) : [],
 			brief: j.prompt.split("\n")[0]!.slice(0, 160),
@@ -331,8 +313,7 @@ export class HarnessJobs {
 			const where = j.state === "running" ? "running" : j.lane.jobs.indexOf(j) > 0 ? `queued after ${j.lane.jobs[j.lane.jobs.indexOf(j) - 1]!.id}` : "waiting for a free slot";
 			const s = j.sessionId ?? j.lane.sessionId;
 			const who = j.harness.id === CLAUDE_ID ? "" : `${j.harness.label} · `;
-			const wt = j.worktree ? ` · worktree ${j.worktree.branch}` : "";
-			return `${j.id} · ${who}${j.slug} · ${where} · session ${s ? short(s) : "new"}${wt} · ${j.prompt.split("\n")[0]!.slice(0, 80)}`;
+			return `${j.id} · ${who}${j.slug} · ${where} · session ${s ? short(s) : "new"} · ${j.prompt.split("\n")[0]!.slice(0, 80)}`;
 		});
 	}
 
@@ -346,43 +327,31 @@ export class HarnessJobs {
 
 	// ---------------------------------------------------------------- internals
 
-	private laneFor(node: NodeRow, harness: Harness, session = "continue", worktree = false): Lane {
-		const lanes = [...this.lanes.values()].filter((l) => l.nodeId === node.id && l.harness === harness.id);
-		const fresh = (sessionId?: string, wt?: Worktree): Lane => ({ key: `${node.slug}#${++this.laneSeq}`, nodeId: node.id, harness: harness.id, sessionId, worktree: wt, jobs: [], touched: 0 });
+	private laneFor(node: NodeRow, harness: Harness, session = "continue"): Lane {
+		const busy = [...this.lanes.values()].filter((l) => l.nodeId === node.id && l.harness === harness.id);
+		const fresh = (sessionId?: string): Lane => ({ key: `${node.slug}#${++this.laneSeq}`, nodeId: node.id, harness: harness.id, sessionId, jobs: [], touched: 0 });
 		if (session === "new") return fresh();
 		// A harness that cannot resume starts a new session for every job (they run in parallel).
 		if (!harness.canResume) {
 			if (session !== "continue") throw new ToolRuleError("unknown-session", `${harness.label} cannot continue a session (no "resumeCommand" in ~/.pi/hub/harnesses.json); every job starts a new one.`);
 			return fresh();
 		}
-		const sources = this.hub.graph.sessionSources(node.id).filter((s) => s.tool === harness.id && s.session_id);
 		if (session && session !== "continue") {
-			const known = [...lanes.map((l) => l.sessionId), ...sources.map((s) => s.session_id)].filter((x): x is string => !!x);
+			const known = [
+				...busy.map((l) => l.sessionId),
+				...this.hub.graph
+					.sessionSources(node.id)
+					.filter((s) => s.tool === harness.id)
+					.map((s) => s.session_id),
+			].filter((x): x is string => !!x);
 			const id = known.find((s) => s === session) ?? known.find((s) => s.startsWith(session));
 			if (!id) throw new ToolRuleError("unknown-session", `Node "${node.slug}" has no ${harness.label} session "${session}". Use "continue", "new" or one of: ${[...new Set(known)].map(short).join(", ") || "(none yet)"}.`);
-			const busy = lanes.find((l) => l.sessionId === id);
-			if (busy) {
-				if (worktree && !busy.worktree) throw this.notInWorktree(node, id);
-				return busy;
-			}
-			// A session keeps the folder it ran in: a worktree session continues in its worktree.
-			const cwd = sources.find((s) => s.session_id === id)?.cwd;
-			const wt = worktreeOf(cwd);
-			if (inWorktrees(cwd) && (!wt || !existsSync(wt.cwd))) throw new ToolRuleError("worktree-gone", `Session ${short(id)} ran in worktree ${cwd}, which has been removed. Start a new session.`);
-			if (worktree && !wt) throw this.notInWorktree(node, id);
-			return fresh(id, wt);
+			return busy.find((l) => l.sessionId === id) ?? fresh(id);
 		}
-		// "continue" with a worktree: a new session in a new worktree.
-		if (worktree) return fresh();
-		// "continue" stays in the node's own folder: worktree lanes and sessions are left alone.
-		const recent = lanes.filter((l) => !l.worktree).sort((a, b) => b.touched - a.touched)[0];
+		const recent = busy.sort((a, b) => b.touched - a.touched)[0];
 		if (recent) return recent;
-		const latest = sources.find((s) => !inWorktrees(s.cwd))?.session_id ?? undefined;
-		return lanes.find((l) => l.sessionId === latest && !l.worktree) ?? fresh(latest);
-	}
-
-	private notInWorktree(node: NodeRow, id: string): ToolRuleError {
-		return new ToolRuleError("unknown-session", `Session ${short(id)} of "${node.slug}" works in the node's folder; a worktree needs a new session (session "new" or "continue" with worktree).`);
+		const latest = this.latestSession(node.id, harness.id);
+		return busy.find((l) => l.sessionId === latest) ?? fresh(latest);
 	}
 
 	private latestSession(nodeId: string, harness: string): string | undefined {
@@ -423,19 +392,7 @@ export class HarnessJobs {
 		}
 		const ac = new AbortController();
 		this.controllers.set(job.id, ac);
-		let access = nodeAccess(this.hub.graph, node!);
-		const wt = lane.worktree;
-		if (wt) {
-			if (!existsSync(wt.cwd)) {
-				job.error = `Worktree ${wt.path} no longer exists.`;
-				this.controllers.delete(job.id);
-				this.remove(job);
-				this.finish(job, "failed");
-				this.pump();
-				return;
-			}
-			access = worktreeAccess(access, wt);
-		}
+		const access = nodeAccess(this.hub.graph, node!);
 		job.cwd = access.root;
 		const resume = lane.sessionId;
 		job.resumed = !!resume;
@@ -600,20 +557,12 @@ export class HarnessJobs {
 	}
 }
 
-/**
- * What a job in a worktree may touch: the worktree instead of the node's folder (the node's own
- * checkout stays as it is), plus the repository's git directory, where commits and branches go.
- */
-export function worktreeAccess(access: NodeAccess, wt: Worktree): NodeAccess {
-	return { ...access, root: wt.cwd, rw: [...new Set([...access.rw.filter((p) => p !== access.root), wt.path, wt.gitDir])] };
-}
-
 /** The message that brings a finished hub job back into the hub conversation. */
 export function resultMessage(job: HarnessJob): string {
 	const cost = job.costUsd !== undefined ? ` · $${job.costUsd.toFixed(3)}` : "";
 	const state = job.state === "aborted" ? `aborted${job.abortedBy === "user" ? " by the user" : ""}` : job.state;
 	const head = `[${job.harness.label} result · ${job.id} · ${job.slug} · session ${short(job.sessionId)} · ${state} · ${job.tools} tool calls${cost}]`;
-	const brief = `Brief: ${job.prompt.split("\n")[0]!.slice(0, 200)}${job.worktree ? `\nIn ${describeWorktree(job.worktree)}` : ""}`;
+	const brief = `Brief: ${job.prompt.split("\n")[0]!.slice(0, 200)}`;
 	const raw = job.state === "aborted" && !job.startedAt ? "(aborted before it started)" : (job.text ?? job.error ?? "");
 	const text = raw.length > 30_000 ? `${raw.slice(0, 30_000)}\n[truncated]` : raw;
 	return `${head}\n${brief}\n\n${text || "(no text)"}`;

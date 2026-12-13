@@ -34,14 +34,12 @@ export interface HubMapInput {
 	tasksNote?: string;
 	/** Recent changes of the automatic session management, one line each (newest first). */
 	changes?: string[];
-	/** Queued and running delegated jobs (Claude Code and other harnesses), one line each. */
+	/** Queued and running Claude Code jobs, one line each. */
 	jobs?: string[];
-	/** Harnesses besides Claude Code (docs/harnesses.md): "codex (Codex)". */
-	harnesses?: string[];
 }
 
 /** The hub's system-prompt section: map of all active nodes (L0), focus, ready tasks. */
-export function buildHubMap({ graph, focus, ready, tasksNote, changes = [], jobs = [], harnesses = [] }: HubMapInput): string {
+export function buildHubMap({ graph, focus, ready, tasksNote, changes = [], jobs = [] }: HubMapInput): string {
 	const tree = renderTree(graph, { focusId: focus?.id });
 	const archived = graph.listNodes({ status: "archived" }).filter((n) => !n.merged_into);
 	const out: string[] = [
@@ -58,16 +56,13 @@ export function buildHubMap({ graph, focus, ready, tasksNote, changes = [], jobs
 		"Follow-ups for the same work go to the same session (they queue and keep its context); independent work may use",
 		'session "new" to run in parallel. A finished job arrives as a message "[Claude Code result · cc-N …]": read it',
 		"critically and report to the user in a few lines. claude_jobs lists jobs and aborts one when the user asks.",
-		...(harnesses.length
-			? [
-					`Other coding agents (harnesses): ${harnesses.join(", ")}. When the user asks for one of them, use delegate with its harness id;`,
-					"its jobs work like Claude Code jobs (background, queued per session, result as a message).",
-				]
-			: []),
 		"Never pass content of private nodes to a non-private node or to claude_code. Do not pretend to have done work inside a node.",
-		"Sessions are managed automatically: nodes are merged, split, compacted into a fresh session, set dormant or archived",
-		"without asking. Nothing is deleted. Mention recent changes when they matter to the user; graph_changes lists them,",
-		"graph_undo reverts one when the user asks, node_restore brings an archived node back.",
+		"Sessions are kept small without asking: a session that grows too long is compacted into a fresh one with a handover",
+		"brief, and two nodes of the same folder are merged. Nothing is deleted. graph_changes lists such changes, graph_undo",
+		"reverts one when the user asks, node_restore brings an archived node back.",
+		"The user can jump into any node's own session (pi or Claude Code) from Emacs: `M-m J` in agent-shell, or",
+		`\`${ADMIN} sessions\` in a shell lists them. When work in one node turns into a long back-and-forth, suggest jumping in`,
+		"instead of relaying every message.",
 		"Deliberate repairs the automatic management does not make (move a node to another parent, change its privacy,",
 		"point it at another folder, hand past sessions to another node, force a summary refresh) go through",
 		`\`${ADMIN} help\` in the shell; each change is recorded and undoable like the automatic ones.`,

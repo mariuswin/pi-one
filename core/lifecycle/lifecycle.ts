@@ -282,7 +282,8 @@ export class Lifecycle {
 
 	mergeable(loser: NodeRow, winner: NodeRow): boolean {
 		if (loser.id === winner.id || loser.status === "archived" || winner.status === "archived") return false;
-		if (this.isProtected(loser.id)) return false;
+		// Neither side may be in use: a merge rewrites the winner's brief and restarts its session.
+		if (this.isProtected(loser.id) || this.isProtected(winner.id)) return false;
 		if (this.graph.isPrivate(loser.id) !== this.graph.isPrivate(winner.id)) return false;
 		if (this.graph.ancestors(loser.id).some((a) => a.id === winner.id) || this.graph.ancestors(winner.id).some((a) => a.id === loser.id)) return false;
 		// A merge the user undid is not done again.

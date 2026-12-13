@@ -234,9 +234,6 @@ schema and an example: [harnesses.md](harnesses.md). The rules, described for Cl
 - *GUI jobs:* `/claude <slug> [--new | --session <id>] <brief>` and `/delegate <harness> <slug> …`
   (the node's Claude Code / Agents tab) queue the same way but their result stays in the node's
   session (it does not enter the hub conversation).
-- *Worktrees:* `worktree: true` runs a new lane in its own git worktree and branch (under
-  `~/.pi/hub/worktrees`), so parallel lanes of one node do not share files; `claude_jobs` lists
-  and removes them. See [harnesses.md](harnesses.md#worktrees).
 - *Opening a job:* every job carries its transcript file (Claude Code: the session file once it
   exists; configured harnesses: their own session file or a transcript pi-one records). Clicking
   a job row in the job dock, the delegation chip or the result card opens the node's
@@ -490,7 +487,7 @@ Tauri window (gui/src-tauri) ──starts──▶ hubd (Node, hubd/) ──spaw
   `/api/pi/restart`; `GET /api/harnesses` (configured harnesses, config errors); WebSocket `/ws` (pi events, dialogs, `graph` when graph.sqlite changes).
 - **GUI commands** (sent by the page, usable in any RPC session): `/ask <slug> <message>` runs a
   node turn in the background, `/claude <slug> [--new] <brief>` queues a Claude Code job in the
-  node's folder, `/delegate <harness> <slug> <brief>` one for another harness (`--worktree`: in its own git worktree), `/claude-abort <job>` stops one, `/gui-open <slugs…>` marks the nodes open in
+  node's folder, `/delegate <harness> <slug> <brief>` one for another harness, `/claude-abort <job>` stops one, `/gui-open <slugs…>` marks the nodes open in
   tabs (protected from the session management, maintained when closed), `/abort-node` stops the
   node turn. Node output and the Claude Code job list (`jobs`, sent on every change and replayed
   by hubd to pages that connect later) reach the page as JSON lines on the widget key

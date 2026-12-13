@@ -82,8 +82,6 @@ export default function piOne(pi: ExtensionAPI): void {
 		attachTaskEvents(pi, st, () => updateStatus(st));
 		// Tell the user once if bd is missing; everything else keeps working.
 		void hub.tasks().catch((e: Error) => ctx.ui.notify(e.message, "warning"));
-		// A broken ~/.pi/hub/harnesses.json leaves out the broken entries; say which.
-		for (const e of hub.claude.harnesses.errors) ctx.ui.notify(`Harnesses: ${e}`, "warning");
 		// Automatic session management: never touches the focused node, nodes open in the GUI, or nodes with Claude Code jobs.
 		hub.lifecycle.protect = () => [st.focusId, ...st.guiOpen, ...hub.claude.activeNodeIds()];
 		// Claude Code jobs of the hub come back as messages that start (or follow up) a hub turn.
@@ -181,7 +179,6 @@ export default function piOne(pi: ExtensionAPI): void {
 				tasksNote: note,
 				changes: st.hub.lifecycle.recent({ since: new Date(Date.now() - 86_400_000).toISOString(), limit: 8 }),
 				jobs: st.hub.claude.describeActive(),
-				harnesses: st.hub.claude.harnesses.list.filter((h) => h.id !== "claude").map((h) => `${h.id} (${h.label})`),
 			});
 		} else if (st.mode === "node" && st.self && st.hub) {
 			const kind = st.hub.kinds.get(st.self.kind);

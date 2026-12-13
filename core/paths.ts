@@ -18,7 +18,6 @@ export const hubPaths = {
 	graph: () => join(hubDir(), "graph.sqlite"),
 	models: () => join(hubDir(), "models.json"),
 	/** Coding agents the hub delegates to, besides Claude Code (docs/harnesses.md). */
-	harnesses: () => join(hubDir(), "harnesses.json"),
 	/** pi's own provider catalog (models.json in the agent dir; PI_CODING_AGENT_DIR moves it like it moves pi's). */
 	agentModels: () => join(agentDir(), "models.json"),
 	beads: () => join(hubDir(), "beads", ".beads"),

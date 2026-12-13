@@ -2,7 +2,7 @@
   "name": "pi-one-vscode",
   "displayName": "pi-one",
   "description": "The pi-one chat (hub and nodes) and node graph in VS Code panels, next to your files, search and git.",
-  "version": "0.2.7",
+  "version": "0.2.6",
   "publisher": "pi-one",
   "license": "MIT",
   "icon": "icon.png",

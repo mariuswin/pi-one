@@ -114,11 +114,6 @@ export function JobDock({ jobs, onOpenNode, onOpenJob, hideNode }: { jobs: JobIn
 						<span className={`job-dot ${j.state}`} aria-hidden />
 						<span className="job-id">{j.id}</span>
 						{j.harness && j.harness !== "claude" && <span className="job-harness">{label}</span>}
-						{j.worktree && (
-							<span className="job-worktree" title={`Works in worktree ${j.worktree.path} on branch ${j.worktree.branch}`}>
-								⑂ worktree
-							</span>
-						)}
 						{hideNode ? null : onOpenNode ? (
 							<button className="link job-node" onClick={(e) => (e.stopPropagation(), onOpenNode(j.node))} title={`Open ${j.node}`}>
 								{j.node}

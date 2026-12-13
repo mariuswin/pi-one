@@ -18,5 +18,5 @@ export function modelButton(cls: ModelClassName | "private", entry: Entry | unde
 	const { node, hubModel } = opts;
 	const label = !node ? (hubModel ?? shortModel(entry)) : node.private ? `🔒 ${shortModel(entry)}` : shortModel(entry);
 	const whose = !node ? "the hub" : node.private ? `private node ${node.slug} (always the private class)` : node.slug;
-	return { label, title: `Model of ${whose}: ${shortModel(entry)} (${cls} class). Click to choose the provider and model of the ${cls} class.` };
+	return { label, title: `Model of ${whose}: ${shortModel(entry)} (${cls} class).` };
 }

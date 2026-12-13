@@ -22,7 +22,7 @@ keeps its own context and tools; the hub keeps a one-line summary of each of the
   the replies, hands the conversation over to a node, or delegates a bigger coding job to Claude
   Code in the project's folder, continuing that project's Claude Code session. Claude Code is
   one harness among others: any CLI coding agent (Codex, …) can be configured in
-  `~/.pi/hub/harnesses.json` ([docs/harnesses.md](docs/harnesses.md)). Parallel jobs on one project can each get their own git worktree and branch.
+  `~/.pi/hub/harnesses.json` ([docs/harnesses.md](docs/harnesses.md)).
 - **Creates sessions when needed.** Work that fits no node gets a new one; a folder that already
   has a node reuses it (or brings an archived one back) instead of creating a duplicate.
 - **Keeps summaries current.** After every node turn the hub did not watch (a question it sent, a

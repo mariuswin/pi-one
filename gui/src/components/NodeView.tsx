@@ -218,7 +218,6 @@ function AgentPanel({ node, reload, harnesses, focus }: { node: NodeDetail; relo
 	const [lines, setLines] = useState<TranscriptLine[]>([]);
 	/** A job whose session the view follows: sent with "New session", or opened from elsewhere before its session is listed. */
 	const [follow, setFollow] = useState<string | undefined>(focus?.jobId);
-	const [worktree, setWorktree] = useState(false);
 	const [sent, setSent] = useState(0);
 	const all = useJobs();
 	const jobs = useMemo(() => all.filter((j) => j.node === node.slug && (j.harness ?? "claude") === harness), [all, node.slug, harness]);
@@ -293,8 +292,7 @@ function AgentPanel({ node, reload, harnesses, focus }: { node: NodeDetail; relo
 		selected === NEW ? (!j.sessionId && !(j.transcript && sessions.some((s) => s.path === j.transcript))) || j.id === follow : j.sessionId === selected || (!!path && j.transcript === path);
 	const here = jobs.filter((j) => isActive(j) && inSelected(j));
 	// Continue exactly the session in view; a harness without resume (or a session without id) starts a new one.
-	const fresh = selected === NEW || !h.canResume || !session?.sessionId;
-	const target = fresh ? `--new ${worktree && node.cwd ? "--worktree " : ""}` : `--session ${session.sessionId} `;
+	const target = selected === NEW || !h.canResume || !session?.sessionId ? "--new " : `--session ${session.sessionId} `;
 	const command = (t: string) => (harness === "claude" ? `/claude ${node.slug} ${target}${t}` : `/delegate ${harness} ${node.slug} ${target}${t}`);
 	return (
 		<div className="claude">
@@ -305,17 +303,10 @@ function AgentPanel({ node, reload, harnesses, focus }: { node: NodeDetail; relo
 					{selected !== NEW && !session && <option value={selected}>session {selected.slice(0, 8)}…</option>}
 					{sessions.map((s) => (
 						<option key={s.path} value={keyOf(s)}>
-							{(s.updated ?? "").slice(0, 16).replace("T", " ")} · {s.worktree ? "⑂ " : ""}
-							{(s.title ?? "untitled").slice(0, 60)}
+							{(s.updated ?? "").slice(0, 16).replace("T", " ")} · {(s.title ?? "untitled").slice(0, 60)}
 						</option>
 					))}
 				</select>
-				{fresh && node.cwd && (
-					<label className="small" title="Work in a new git worktree of the node's repository, on its own branch, so parallel jobs do not touch each other's files or the node's folder">
-						<input type="checkbox" checked={worktree} onChange={(e) => setWorktree(e.target.checked)} /> own worktree
-					</label>
-				)}
-				{session?.worktree && <span className="muted small" title="This session works in a git worktree">⑂ {session.worktree}</span>}
 				{h.missing && <span className="muted small">{h.missing}</span>}
 			</div>
 			<div className="chat">
@@ -329,12 +320,12 @@ function AgentPanel({ node, reload, harnesses, focus }: { node: NodeDetail; relo
 				/>
 				<Composer
 					busy={false}
-					placeholder={fresh ? `Brief for a new ${h.label} session` : `Brief for ${h.label} (queues behind a running job)`}
+					placeholder={target === "--new " ? `Brief for a new ${h.label} session` : `Brief for ${h.label} (queues behind a running job)`}
 					onSend={async (t) => {
 						setSent((n) => n + 1);
 						const before = new Set(all.map((j) => j.id));
 						await api.command(command(t));
-						if (fresh) {
+						if (target === "--new ") {
 							// The new job shows up with the next job list; follow it into its session.
 							const wait = onServer((m) => {
 								if (m.type !== "gui" || m.event.type !== "jobs") return;

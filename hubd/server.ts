@@ -21,12 +21,9 @@ import { readClaudeSession, readTranscript } from "../core/import/sessions.ts";
 import type { ModelClass } from "../core/graph/types.ts";
 import { describeEvent } from "../core/lifecycle/lifecycle.ts";
 import { describeRepair, MODEL_CLASSES, RepairError, setPrivacy } from "../core/lifecycle/repair.ts";
-import { addProviderModel, CatalogError, catalogHas, discoverModels, PROVIDER_APIS, type ProviderInput, readCatalog, saveProvider } from "../core/runtime/catalog.ts";
-import { ProviderModelCache } from "../core/runtime/provider-models.ts";
 // Also lets readTranscript read the sessions of configured harnesses.
 import { loadHarnesses } from "../core/harness/registry.ts";
-import { worktreeOf } from "../core/harness/worktree.ts";
-import { loadModelClasses, RESOLVABLE_CLASSES, type ResolvableClass, setClassModel, setClassThinking, THINKING_LEVELS, type ThinkingLevel } from "../core/runtime/models.ts";
+import { loadModelClasses, type ResolvableClass, setClassThinking, THINKING_LEVELS, type ThinkingLevel } from "../core/runtime/models.ts";
 import { lockHolder } from "../core/lock.ts";
 import { hubPaths } from "../core/paths.ts";
 import { tooBroad } from "../core/policy/access.ts";
@@ -43,8 +40,6 @@ export interface HubdOptions {
 	/** Starts (or restarts) pi; returns an error text when it cannot. */
 	restartPi: () => Promise<string | undefined>;
 	piError: () => string | undefined;
-	/** Live model lists per provider (tests pass one with a fake fetch). */
-	providerModels?: ProviderModelCache;
 }
 
 export type ClientMessage =
@@ -189,7 +184,7 @@ function nodeJson(graph: GraphStore, slug: string) {
 		parent: n.parent_id ? graph.getNode(n.parent_id)?.slug : null,
 		children: graph.children(n.id).map((c) => c.slug),
 		transcript: live,
-		sessions: graph.sessionSources(n.id).map((s) => ({ path: s.path, tool: s.tool, sessionId: s.session_id ?? null, title: s.title ?? s.first_prompt, updated: s.updated_at, messages: s.messages, live: s.adopted === 1, ...(worktreeOf(s.cwd) ? { worktree: worktreeOf(s.cwd)!.branch } : {}) })),
+		sessions: graph.sessionSources(n.id).map((s) => ({ path: s.path, tool: s.tool, sessionId: s.session_id ?? null, title: s.title ?? s.first_prompt, updated: s.updated_at, messages: s.messages, live: s.adopted === 1 })),
 		changes: graph.lifecycleEvents({ nodeId: n.id, includeUndone: true, limit: 20 }).map((e) => ({ id: e.id, at: e.at, text: describeEvent(graph, e), undone: !!e.undone_at })),
 	};
 }
@@ -198,18 +193,6 @@ function modelsJson() {
 	const { map, error } = loadModelClasses();
 	const classes = Object.fromEntries(Object.entries(map).map(([k, v]) => [k, { provider: v.provider, model: v.model, thinking: v.thinking ?? null }]));
 	return { classes, levels: THINKING_LEVELS, error: error ?? null };
-}
-
-/** The catalog (providers and their models from pi's models.json) plus the class assignments. */
-export function catalogJson() {
-	const cat = readCatalog();
-	const models = modelsJson();
-	const classes = models.classes as Record<string, { provider: string; model: string }>;
-	// Classes pointing at a model the catalog does not list (e.g. a built-in provider, or a removed model).
-	const outside = Object.entries(classes)
-		.filter(([, v]) => !catalogHas(cat.providers, v.provider, v.model))
-		.map(([k]) => k);
-	return { ...models, providers: cat.providers, apis: PROVIDER_APIS, outside, catalogError: cat.error ?? null };
 }
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -258,7 +241,6 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 	let jobs: ClientMessage | undefined;
 	/** Full job prompts by job id: the stream sends each once, the replayed list carries them all. */
 	let prompts = new Map<string, string>();
-	const providerModels = opts.providerModels ?? new ProviderModelCache();
 	const broadcast = (m: ClientMessage) => {
 		const s = JSON.stringify(m);
 		for (const c of clients) if (c.readyState === WebSocket.OPEN) c.send(s);
@@ -333,11 +315,10 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 				return send(res, 200, { tool: src.tool, sessionId: src.session_id ?? info?.sessionId ?? null, lines: readTranscript(src.path, src.tool).slice(-600) });
 			}
 			case "GET /api/harnesses": {
-				// The coding agents jobs can run on (Claude Code and ~/.pi/hub/harnesses.json), for the node view.
-				const reg = loadHarnesses();
+				// The coding agents jobs can run on, for the node view.
 				return send(res, 200, {
-					harnesses: reg.list.map((h) => ({ id: h.id, label: h.label, external: h.external, canResume: h.canResume, missing: h.available() ?? null })),
-					errors: reg.errors,
+					harnesses: loadHarnesses().list.map((h) => ({ id: h.id, label: h.label, external: h.external, canResume: h.canResume, missing: h.available() ?? null })),
+					errors: [],
 				});
 			}
 			case "GET /api/settings":
@@ -370,72 +351,6 @@ export function createHubd(opts: HubdOptions): { server: Server; broadcast: (m: 
 				let note: string | undefined;
 				if (cls === "private" && level && pi?.running) await pi.command("set_thinking_level", { level }).catch((e: Error) => (note = `Saved, but the hub did not take it now: ${e.message}`));
 				return send(res, 200, { ...modelsJson(), note });
-			}
-			// pi's provider catalog (~/.pi/agent/models.json) and which provider/model each class uses.
-			case "GET /api/models/catalog":
-				return send(res, 200, catalogJson());
-			case "PUT /api/models/class-model": {
-				const { cls, provider, model } = await json<{ cls: ResolvableClass; provider: string; model: string }>();
-				if (!(RESOLVABLE_CLASSES as readonly string[]).includes(cls)) return send(res, 400, { error: `Unknown class "${cls}".` });
-				const cat = readCatalog();
-				if (cat.error) return send(res, 409, { error: cat.error });
-				// A model from the provider's live list that models.json does not list yet is added to the
-				// provider first: pi runs only listed models of a custom provider.
-				const live = catalogHas(cat.providers, provider, model) ? undefined : providerModels.known(provider)?.find((m) => m.id === model);
-				if (!live && !catalogHas(cat.providers, provider, model)) return send(res, 400, { error: `${provider}/${model} is not in pi's catalog (~/.pi/agent/models.json) nor in the provider's model list. Add it to the provider first.` });
-				let backup: string | undefined;
-				let added: string | undefined;
-				try {
-					if (live) added = addProviderModel(provider, live).backup;
-					backup = setClassModel(cls, provider, model).backup ?? added;
-				} catch (e) {
-					return send(res, 409, { error: (e as Error).message });
-				}
-				// The hub runs on the private class (main.ts): switch it at once. pi's RPC only knows the
-				// catalog it started with, so a just-added provider needs a hub restart.
-				let note: string | undefined;
-				if (cls === "private" && pi?.running) {
-					await pi.command("set_model", { provider, modelId: model }).catch((e: Error) => (note = `Saved. The hub keeps its current model until it restarts (${e.message}).`));
-					const level = loadModelClasses().map.private?.thinking;
-					if (!note && level) await pi.command("set_thinking_level", { level }).catch(() => undefined);
-				}
-				if (live) note = [`Added ${model} to ${provider} in ~/.pi/agent/models.json.`, note].filter(Boolean).join(" ");
-				return send(res, 200, { ...catalogJson(), backup: backup ?? null, note });
-			}
-			case "PUT /api/models/provider": {
-				const input = await json<ProviderInput>();
-				try {
-					const { provider, backup } = saveProvider(input);
-					const after = catalogJson();
-					const broken = Object.entries(after.classes as Record<string, { provider: string; model: string }>)
-						.filter(([, v]) => v.provider === provider.name && !provider.models.some((m) => m.id === v.model))
-						.map(([k, v]) => `${k} (${v.model})`);
-					const note = broken.length ? `These classes now name a model that is no longer listed: ${broken.join(", ")}.` : undefined;
-					return send(res, 200, { ...after, saved: provider.name, backup: backup ?? null, note });
-				} catch (e) {
-					if (e instanceof CatalogError) return send(res, 400, { error: e.message });
-					throw e;
-				}
-			}
-			case "GET /api/models/provider-models": {
-				// The provider's models, fetched live by hubd with the provider's key (cached; refresh=1
-				// fetches again). Falls back to the saved list when there is no endpoint or it fails.
-				try {
-					return send(res, 200, await providerModels.get(q("provider"), q("refresh") === "1"));
-				} catch (e) {
-					if (e instanceof CatalogError) return send(res, 404, { error: e.message });
-					throw e;
-				}
-			}
-			case "POST /api/models/discover": {
-				// Optional: an OpenAI-style GET <baseUrl>/models, sent without any key.
-				const { baseUrl } = await json<{ baseUrl: string }>();
-				try {
-					return send(res, 200, await discoverModels(baseUrl));
-				} catch (e) {
-					if (e instanceof CatalogError) return send(res, 400, { error: e.message });
-					throw e;
-				}
 			}
 			case "GET /api/changes":
 				return send(res, 200, g.lifecycleEvents({ includeUndone: true, limit: 100 }).map((e) => ({ id: e.id, at: e.at, action: e.action, auto: !!e.auto, text: describeEvent(g, e), undone: !!e.undone_at })));

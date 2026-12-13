@@ -16,7 +16,7 @@ import { lifecycleTools } from "./lifecycle/tools.ts";
 import { applyImport, type ImportPlan, type ImportResult, readTranscript } from "./import/sessions.ts";
 import { pastSessionTools } from "./import/tools.ts";
 import { ClaudeJobs } from "./claude/jobs.ts";
-import { claudeCodeTool, claudeJobsTool, delegateTool, nodeCreateTool } from "./claude/tools.ts";
+import { claudeCodeTool, claudeJobsTool, nodeCreateTool } from "./claude/tools.ts";
 import { privateByPath, tooBroad } from "./policy/access.ts";
 import { logEvent } from "./log.ts";
 import { BD_VERSION, BdClient, BdMissingError } from "./tasks/bd.ts";
@@ -92,7 +92,7 @@ export class Hub {
 		this.addToolProvider((owner) => pastSessionTools(this, owner));
 		// Hub-only tools: act on the graph and delegate to Claude Code.
 		this.addToolProvider((owner) =>
-			owner ? [] : [nodeCreateTool(this), claudeCodeTool(this), ...(this.claude.harnesses.list.length > 1 ? [delegateTool(this)] : []), claudeJobsTool(this), ...lifecycleTools(this)],
+			owner ? [] : [nodeCreateTool(this), claudeCodeTool(this), claudeJobsTool(this), ...lifecycleTools(this)],
 		);
 		this.views = new TaskViews(this.graph, () => this.tasks());
 		this.readyTasks = async () => {

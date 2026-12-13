@@ -4,8 +4,7 @@
  * (RPC forwards string widgets to the client; hubd decodes them).
  *
  * - /ask <slug> <message>          one node turn, reply stays in the node's session (not in the hub's)
- * - /claude <slug> [--new | --session <id>] [--worktree] <brief>   a Claude Code job in the node's folder (queued like the claude_code tool's)
- * - /delegate <harness> <slug> [--new | --session <id>] [--worktree] <brief>   the same for any harness (docs/harnesses.md)
+ * - /claude <slug> [--new | --session <id>] <brief>   a Claude Code job in the node's folder (queued like the claude_code tool's)
  * - /claude-abort <job id>         aborts a queued or running job of any harness
  * - /gui-open <slug> …             nodes open in GUI tabs: the session management leaves them alone
  * - /abort-node                    aborts the running node turn
@@ -70,21 +69,16 @@ export function registerGuiCommands(pi: ExtensionAPI, st: HubState): void {
 		},
 	});
 
-	/** A job from the GUI: "<slug> [--new | --session <id>] [--worktree] <brief>" for the given harness. */
+	/** A job from the GUI: "<slug> [--new | --session <id>] <brief>" for the given harness. */
 	const dispatch = (harness: string, args: string, usage: string, ctx: ExtensionContext) => {
 		const hub = st.hub;
 		if (st.mode !== "hub" || !hub) return ctx.ui.notify("Only the hub can delegate.", "warning");
 		let [slug, rest] = splitFirst(args);
 		let session: string | undefined;
-		let worktree = false;
 		// Options may come before or after the slug.
 		const opts = () => {
 			for (;;) {
-				if (slug === "--worktree" || rest.startsWith("--worktree ")) {
-					worktree = true;
-					if (slug === "--worktree") [slug, rest] = splitFirst(rest);
-					else rest = rest.slice(10).trim();
-				} else if (slug === "--new" || rest.startsWith("--new ")) {
+				if (slug === "--new" || rest.startsWith("--new ")) {
 					session = "new";
 					if (slug === "--new") [slug, rest] = splitFirst(rest);
 					else rest = rest.slice(5).trim();
@@ -99,24 +93,15 @@ export function registerGuiCommands(pi: ExtensionAPI, st: HubState): void {
 		opts();
 		if (!slug || !rest) return ctx.ui.notify(`Usage: ${usage}`, "warning");
 		try {
-			hub.claude.dispatch({ harness, node: hub.graph.requireSlug(slug), prompt: rest, session, origin: "gui", worktree });
+			hub.claude.dispatch({ harness, node: hub.graph.requireSlug(slug), prompt: rest, session, origin: "gui" });
 		} catch (e) {
 			ctx.ui.notify(`${hub.claude.harnesses.get(harness)?.label ?? harness}: ${(e as Error).message}`, "error");
 		}
 	};
 
 	pi.registerCommand("claude", {
-		description: "A Claude Code job in a node's folder: /claude <slug> [--new | --session <id>] [--worktree] <brief> (used by the GUI; queues behind the session's running job)",
-		handler: async (args, ctx) => dispatch("claude", args, "/claude <slug> [--new | --session <id>] [--worktree] <brief>", ctx),
-	});
-
-	pi.registerCommand("delegate", {
-		description: "A job of any harness in a node's folder: /delegate <harness> <slug> [--new | --session <id>] [--worktree] <brief> (used by the GUI)",
-		handler: async (args, ctx) => {
-			const [harness, rest] = splitFirst(args);
-			if (!harness) return ctx.ui.notify("Usage: /delegate <harness> <slug> [--new | --session <id>] [--worktree] <brief>", "warning");
-			dispatch(harness, rest, "/delegate <harness> <slug> [--new | --session <id>] [--worktree] <brief>", ctx);
-		},
+		description: "A Claude Code job in a node's folder: /claude <slug> [--new | --session <id>] <brief> (used by the GUI; queues behind the session's running job)",
+		handler: async (args, ctx) => dispatch("claude", args, "/claude <slug> [--new | --session <id>] <brief>", ctx),
 	});
 
 	pi.registerCommand("claude-abort", {

@@ -190,16 +190,10 @@ export function scanClaudeSessions(dir = claudeProjectsDir()): FoundSession[] {
 	return out;
 }
 
-/** Reads the transcript of a configured harness's session; installed by core/harness/registry.ts. */
-let harnessReader: ((path: string, tool: string) => TranscriptLine[]) | undefined;
-export function setHarnessTranscriptReader(fn: (path: string, tool: string) => TranscriptLine[]): void {
-	harnessReader = fn;
-}
-
 export function readTranscript(path: string, tool: SessionTool): TranscriptLine[] {
 	if (tool === "pi") return readPiSession(path)?.lines ?? [];
 	if (tool === "claude") return readClaudeSession(path)?.lines ?? [];
-	return harnessReader?.(path, tool) ?? [];
+	return [];
 }
 
 // ------------------------------------------------------------------ plan
