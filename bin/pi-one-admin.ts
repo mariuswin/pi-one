@@ -1,6 +1,6 @@
 /**
  * pi-one-admin: deliberate repairs of the node graph, for the hub (or you) to run against the live
- * graph (~/.pi/hub/graph.sqlite, or $PI_HUB_DIR/graph.sqlite) while pi and hubd are running.
+ * graph (~/.pi/hub/graph.sqlite, or $PI_HUB_DIR/graph.sqlite) while pi is running.
  *
  *   node --experimental-transform-types --no-warnings bin/pi-one-admin.ts <command> …
  *
@@ -93,7 +93,7 @@ class UsageError extends Error {}
 
 const busy = (e: unknown) => /database is locked|SQLITE_BUSY|database table is locked/i.test(String((e as Error)?.message ?? e));
 
-/** Runs fn again while the database is busy (the hub or hubd holds a write lock), up to ~30 s. */
+/** Runs fn again while the database is busy (the hub holds a write lock), up to ~30 s. */
 export async function retryBusy<T>(fn: () => T, attempts = 8): Promise<T> {
 	for (let i = 0; ; i++) {
 		try {

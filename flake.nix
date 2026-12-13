@@ -11,8 +11,8 @@
     {
       packages = forAll (pkgs: rec {
         bd = pkgs.callPackage ./nix/bd.nix { };
-        # hubd, the web GUI (the VS Code extension starts it) and pi-one-admin.
-        pi-one-hubd = pkgs.callPackage ./nix/pi-one-hubd.nix { };
+        # pi-one-admin: graph repairs, `sessions` for Emacs's M-m J, `task-add`.
+        pi-one-admin = pkgs.callPackage ./nix/pi-one-admin.nix { };
         default = bd;
       });
 
@@ -23,9 +23,6 @@
             pkgs.ripgrep
             pkgs.git
             pkgs.tmux
-            # bundle and package the VS Code extension (npm run vscode:package)
-            pkgs.esbuild
-            pkgs.vsce
             self.packages.${pkgs.stdenv.hostPlatform.system}.bd
           ];
         };

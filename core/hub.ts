@@ -63,7 +63,7 @@ export interface HubOptions {
 	kinds?: Map<string, KindTemplate>;
 }
 
-/** Bundles all core services. Created by the pi extension now and by hubd later. */
+/** Bundles all core services. Created by the pi extension. */
 export class Hub {
 	readonly graph: GraphStore;
 	readonly events = new EventEmitter<HubEvents>();

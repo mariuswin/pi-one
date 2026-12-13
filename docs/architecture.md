@@ -136,7 +136,7 @@ You rarely need these: the first start sets everything up, and nodes are used th
 | `/privacy <slug> private\|normal` | Private nodes run only on the `private` model class. |
 | `/access [slug]` | What a node may access, its privacy and sandbox. |
 
-The hub runs only when asked for: `pi --hub`, `PI_ONE_HUB=1`, or under hubd. `--no-hub` turns
+The hub runs only when asked for: `pi --hub` or `PI_ONE_HUB=1`. `--no-hub` turns
 pi-one off completely for one run (also node mode).
 
 > **Note:** pi's own `/new` starts a new pi session; pi-one's command for a new node is `/node`.
@@ -202,7 +202,7 @@ Claude Code jobs run outside this slot.
 
 **Turn model of the hub.** A hub turn ends when the hub model has answered; nothing it calls
 should hold it for minutes. `node_send` waits for the node's reply (one node turn, usually short);
-`claude_code` does not wait at all. While a hub turn runs, the GUI sends further prompts as
+`claude_code` does not wait at all. While a hub turn runs, further prompts become
 follow-ups of that turn, so the user is answered in order and quickly.
 
 **Delegation to harnesses (`core/harness/`).** A harness is a coding agent the hub can start
@@ -219,7 +219,7 @@ harness and session. Interface: [harnesses.md](harnesses.md). The rules:
   still has jobs, else opens a lane on the node's latest session; `"new"` opens a fresh lane that
   starts right away; a session id joins or opens that session's lane.
 - *States:* `queued` → `running` → `done` | `failed` | `aborted`. The last 20 finished jobs are
-  kept in memory for the GUI and `claude_jobs`.
+  kept in memory for `claude_jobs`.
 - *Guards:* private and archived nodes are refused at dispatch and again when a queued job
   starts (the node may have changed meanwhile). The permission mode is fixed per job. Nodes with
   queued or running jobs are protected from the session management like the focused node.
@@ -232,11 +232,11 @@ harness and session. Interface: [harnesses.md](harnesses.md). The rules:
   `session_compact`), so a result that finishes during or after a compaction is not lost. The
   context filter keeps a result whole until the hub has answered it, then shortens it to 1500
   characters; results count as turns for the six-turn window. The hub map lists active jobs.
-- *Abort:* `claude_jobs(abort)` (hub) or `/claude-abort <id>` (GUI, user). A queued job is
+- *Abort:* `claude_jobs(abort)` (hub) or `/claude-abort <id>` (user). A queued job is
   removed; a running one gets its process group killed. The next job of the lane still runs and
   continues the session. Aborts the user made are reported to the hub as results; aborts the hub
   made are not.
-- *GUI jobs:* `/claude <slug> [--new | --session <id>] <brief>` (the node's Claude Code / Agents
+- *Jobs by hand:* `/claude <slug> [--new | --session <id>] <brief>` (the node's Claude Code / Agents
   tab) queue the same way but their result stays in the node's
   session (it does not enter the hub conversation).
 - *Opening a job:* every job carries its Claude Code session file once it exists. Clicking a job
@@ -343,12 +343,8 @@ which is the hub's own model.
 it applies to every node on that class; the hub itself runs on `private` and takes that class's
 level when it starts. pi-one keeps no per-node effort.
 
-In the GUI the composer row holds both knobs: a node's model class (`strong`/`medium`/`cheap`; the
-same recorded change as `pi-one-admin privacy <slug> --model-class C`, listed under Changes and
-undoable; private nodes show their private model instead) and the effort of the class the node or
-the hub runs on (written to `models.json`; for `private` also applied to the running hub at once).
-
-Which model a class maps to is edited in `models.json` itself (the GUI shows the name only).
+A node's model class changes with `pi-one-admin privacy <slug> --model-class C` (recorded and
+undoable); the class's model and effort are edited in `models.json` itself.
 
 The file is read before every node turn, so changes apply without a restart, even to a node that
 is already open. A missing file or class falls back to the model currently selected in pi; the
@@ -421,55 +417,16 @@ not cut the network; keeping web tools away from private nodes stops the easy pa
 router in front of it (such as an aggregator) sees what it is sent; check what a "TEE" offer
 actually guarantees.
 
-## GUI and hubd
+## Front ends
 
-```
-VS Code / browser ──▶ hubd (Node, hubd/) ──spawns──▶ pi --mode rpc (the hub, with pi-one)
-        │ webview             │ HTTP + WebSocket on 127.0.0.1    │ JSON lines on stdin/stdout
-        └─ React app (gui/src) ◀┘ reads graph.sqlite directly      │
-```
+The hub is a pi session, so any pi front end works: pi's terminal UI, or an ACP client such as
+Emacs agent-shell through `pi-acp` (`ctx.mode` is `rpc` there). ACP shows assistant text, tool
+calls and notifications, not pi's custom session entries, so outside the TUI pi-one also sends its
+views (`/graph`, `/tasks`, `/changes` …) and the reply of a focused node as notifications.
+`/abort-node` stops a running node turn where Esc does not reach pi-one.
 
-- **hubd** (`hubd/main.ts`) starts one pi process in RPC mode on the hub session file, with
-  `PI_ONE_GUI=1` and the `private` model class. It serves the built React app from `gui/dist`
-  and a small API. It prints `HUBD_READY <url>`; a second start prints the URL of the running one.
-  `--open` opens the browser, `--exit-with-stdin` stops hubd when its parent closes stdin,
-  `--port` or `PI_ONE_GUI_PORT` fix the port.
-- **One hub at a time:** the hub takes `~/.pi/hub/hub.lock` (owner `tui` or `gui`). Each node turn
-  also takes `node-<id>.lock`, which a node's own open session holds instead. A second hub
-  refuses to start, because two processes writing the same node sessions would corrupt them.
-  `hubd.lock` and `hubd.json` (port, pid; mode 600) belong to hubd.
-- **Security:** hubd listens on 127.0.0.1 only. Every request needs the session token (a
-  `Bearer` header, or the HttpOnly `SameSite=Strict` cookie that the start link `/?token=…` sets).
-  The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding), and
-  WebSocket and non-GET requests must come from the same origin, or from a VS Code webview
-  (`vscode-webview://…`, the only origin that gets CORS headers; it has no cookie, so it sends the
-  Bearer header, and `?access_token=` only for the WebSocket and `/api/asset`). Files: only below the folders
-  of active nodes (not a node working in the whole home folder) and task views; no hidden entries, no names from the policy deny list; only Markdown is read and
-  written, images are served as assets. A save fails with 409 when the file changed on disk.
-  The hub's thinking is removed in hubd and never reaches the page.
-- **API:** `GET /api/state`, `/api/graph`, `/api/node?slug`, `/api/node/files?slug`,
-  `/api/transcript?path` (known session files only), `/api/changes`, `/api/file?path`,
-  `/api/asset?path`, `/api/hub/messages`, `/api/hub/state`; `PUT /api/file?path`; `POST
-  /api/hub/prompt`, `/api/hub/abort`, `/api/command` (a slash command), `/api/ui-response`,
-  `/api/pi/restart`; `GET /api/harnesses` (the harnesses); WebSocket `/ws` (pi events, dialogs, `graph` when graph.sqlite changes).
-- **GUI commands** (sent by the page, usable in any RPC session): `/ask <slug> <message>` runs a
-  node turn in the background, `/claude <slug> [--new] <brief>` queues a Claude Code job in the
-  node's folder, `/claude-abort <job>` stops one, `/gui-open <slugs…>` marks the nodes open in
-  tabs (protected from the session management, maintained when closed), `/abort-node` stops the
-  node turn. Node output and the Claude Code job list (`jobs`, sent on every change and replayed
-  by hubd to pages that connect later) reach the page as JSON lines on the widget key
-  `pi-one-gui` (`core/gui-protocol.ts`).
-- **Frontend** (`gui/`, React 19, Vite): Cytoscape for the graph, Milkdown Crepe for the
-  Markdown editor (images through `/api/asset`, Mermaid previews, KaTeX), react-markdown for chat.
-  `npm --prefix gui run dev` runs Vite against a running hubd (`HUBD_URL` = the start link it printed).
-- **VS Code extension** (`vscode/`): webview panels for the chat (`gui/src/webview.tsx`) and the
-  node graph (`gui/src/graphview.tsx`, GraphView; a node click goes through the extension to the
-  chat panel), built by `gui/vite.webview.config.ts` into `vscode/media/` with shared glue
-  (`gui/src/webview-host.tsx`), around the same components. The
-  extension (`vscode/src/extension.ts`, bundled by esbuild) finds hubd through `hubd.json` (and
-  starts one when none runs: `piOne.hubStartCommand`, `pi-one-hubd`, a checkout), passes base URL and token to the page (`configureApi`
-  in `gui/src/api.ts`) and opens files the chat names (`gui/src/host.ts`: inline-code paths and
-  links; Alt = git diff). `npm run vscode:package` builds `vscode/pi-one.vsix`.
+The VS Code panels, the browser GUI and hubd (their local server) are frozen on the branch
+`attic/gui`.
 
 ## Files and directories
 
@@ -480,9 +437,8 @@ VS Code / browser ──▶ hubd (Node, hubd/) ──spawns──▶ pi --mode r
 ├── models.json         model classes (optional, yours)
 ├── policy.json         privacy policy (optional, yours)
 ├── lifecycle.json      limits of the automatic session management (optional, yours)
-├── hub.lock            the process that runs the hub (tui or gui)
+├── hub.lock            the process that runs the hub (its pi mode: tui or rpc)
 ├── node-<id>.lock      who works in a node right now (a hub turn, or its own session)
-├── hubd.lock, hubd.json  the running GUI server and its port
 ├── kinds/              your own node kinds (optional)
 ├── beads/.beads/       the central Beads database
 ├── nodes/<slug>/       workspace of nodes without their own folder
@@ -507,15 +463,13 @@ core/          all logic; no imports from the TUI or the extension API
   harness/     the Harness interface, Claude Code, the job manager (queue, lanes, result inbox) in the sandbox
   claude/      claude_code and claude_jobs tools, the Claude Code runner and session reader; node_create
   lifecycle/   automatic session management, repairs (repair.ts) and their undo; graph_changes/graph_undo/node_restore
-extension/     the thin pi extension: commands, routing, rendering, GUI commands (gui.ts)
-hubd/          local server for the GUI: pi over RPC, API, file access
-gui/           React app (src/) for hubd and the VS Code panels
+extension/     the thin pi extension: commands, routing, rendering, job commands (jobs.ts)
 bin/           pi-one-admin (graph repairs, `sessions` for jumping in)
 kinds/         bundled node kinds
 skills/        bundled skills (delegate-to-claude-code)
 docs/          architecture.md (this file), harnesses.md, api-notes.md (pi and Beads findings)
 test/          vitest suites and the TUI end-to-end harness (test/e2e)
-nix/, flake.nix  pinned bd, the pi-one-hubd package (hubd + pi-one-admin), a dev shell
+nix/, flake.nix  pinned bd, the pi-one-admin package, a dev shell
 ```
 
 ## Data model

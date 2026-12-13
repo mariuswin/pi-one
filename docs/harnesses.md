@@ -9,7 +9,7 @@ for adding another agent in code. The job system (`core/harness/jobs.ts`):
 - the parallel limit;
 - the node's sandbox;
 - results that come back into the hub conversation;
-- the live job list in the GUI.
+- the job list (`claude_jobs`, and in the hub's system prompt).
 
 To work in a job's session yourself, open it as a normal Claude Code session in the node's
 folder: `pi-one-admin sessions` lists them (in Emacs: `M-m J`).
@@ -31,7 +31,7 @@ interface Harness {
   available(): string | undefined;                         // why it cannot run (binary missing)
   run(o: HarnessRunOptions): Promise<HarnessRunResult>;    // launch, stream events, collect the result
   transcriptFile(job): string | undefined;                 // where the session's conversation is
-  readTranscript(path): TranscriptLine[];                  // its conversation, for the GUI
+  readTranscript(path): TranscriptLine[];                  // its conversation
 }
 ```
 
@@ -47,13 +47,9 @@ interface Harness {
   session: `session_sources.tool` is the harness id. So it shows in the node view, and the next
   job can continue it.
 
-## Hub and GUI
+## Hub
 
 - **`claude_code`** sends a brief to Claude Code in a node's folder (`node`, `prompt`,
   `session`, `new`). **`claude_jobs`** lists and aborts jobs. Results come back as
   `[Claude Code result · <job> …]` messages.
-- **GUI commands:** `/claude <slug> [--new | --session <id>] <brief>` and `/claude-abort <job>`.
-- **Clicking a job row** opens that job's conversation: in the job list above a composer, on the
-  delegation chip in the hub chat, and on its result card. It opens the node's **Agents** tab
-  with the job's harness and session selected. The tab shows the session's transcript, the
-  running job's live activity, and a composer that continues the session. A job is clickable once Claude Code has written its session file.
+- **Commands:** `/claude <slug> [--new | --session <id>] <brief>` and `/claude-abort <job>`.

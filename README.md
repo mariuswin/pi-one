@@ -100,23 +100,11 @@ there and does not compact it.
 `pi-one-admin sessions`) to work in a node directly; `claude --resume <id>` in the node's folder
 for one of its Claude Code sessions.
 
-## GUI (optional)
+## No GUI
 
-![pi-one in VSCodium: the node graph and a node's chat next to the editor](docs/images/vscode-graph-chat.png)
-
-*VSCodium with the graph panel and the chat of one node (demo data).*
-
-The extension in [`vscode/`](vscode/README.md) adds the hub chat and a live node graph to VS Code
-or VSCodium. It talks to `hubd`, a small local server (only on 127.0.0.1, with a session token)
-that runs the hub as `pi --mode rpc`; the extension starts one when none runs.
-
-```sh
-npm run vscode:package                          # → vscode/pi-one.vsix (with Nix: nix develop -c npm run vscode:package)
-codium --install-extension vscode/pi-one.vsix   # or: code --install-extension …
-```
-
-The same web GUI also runs in a browser: `npm run gui:build` once, then `npm run gui`. On Nix,
-`nix build .#pi-one-hubd` gives `pi-one-hubd` and `pi-one-admin`.
+The VS Code panels, the browser GUI and their server (hubd) were frozen in December 2026: the
+front end is an agent shell (or pi's own terminal UI). They are on the branch `attic/gui`. On
+Nix, `nix build .#pi-one-admin` gives `pi-one-admin`.
 
 ## Security
 

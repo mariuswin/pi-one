@@ -21,12 +21,9 @@ export const hubPaths = {
 	/** pi's own provider catalog (models.json in the agent dir; PI_CODING_AGENT_DIR moves it like it moves pi's). */
 	agentModels: () => join(agentDir(), "models.json"),
 	beads: () => join(hubDir(), "beads", ".beads"),
-	rules: () => join(hubDir(), "rules"),
 	views: () => join(hubDir(), "views"),
 	snapshots: () => join(hubDir(), "views", ".snapshots"),
 	log: () => join(hubDir(), "log"),
-	/** GUI preferences (zoom); kept here because hubd's port, and so the page's storage, changes per start. */
-	guiSettings: () => join(hubDir(), "gui.json"),
 };
 
 /** Small JSON state shared by hub and node-mode instances (e.g. the hub session file for /hub). */

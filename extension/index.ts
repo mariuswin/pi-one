@@ -3,7 +3,7 @@ import { homedir } from "node:os";
  * pi-one hub extension. Thin layer over core/: commands, routing, widget, rendering.
  *
  * Modes:
- * - hub:  started on purpose: `pi --hub`, PI_ONE_HUB=1 (Emacs agent-shell, M-m U) or under hubd. Input goes
+ * - hub:  started on purpose: `pi --hub` or PI_ONE_HUB=1 (Emacs agent-shell, M-m U). Input goes
  *         to the focused node, or to the hub model when nothing is focused.
  * - node: this pi session is a node's own session (M-m J in Emacs, /open or `pi -r`). Shared tools only; it
  *         holds the node's lock so that the hub does not write the same session meanwhile.
@@ -21,11 +21,11 @@ import { logEvent } from "../core/log.ts";
 import { readHubState, writeHubState } from "../core/paths.ts";
 import { NODE_MARKER, type NodeTurnResult } from "../core/runtime/runtime.ts";
 import { flagString, parseArgs } from "./args.ts";
-import { type NodeReplyDetails, registerRenderers, showView } from "./render.ts";
+import { type NodeReplyDetails, registerRenderers, setViewSink, showView } from "./render.ts";
 import { FOCUS_ENTRY, HubState } from "./state.ts";
 import { registerPrivacyCommands, runOnboarding } from "./privacy.ts";
 import { registerHubTools } from "./hub-tools.ts";
-import { guiStream, registerGuiCommands, streamJobs } from "./gui.ts";
+import { registerJobCommands } from "./jobs.ts";
 import { acquireLock, nodeLockName } from "../core/lock.ts";
 import type { Hub } from "../core/hub.ts";
 import { loadPolicy } from "../core/policy/access.ts";
@@ -79,7 +79,10 @@ export default function piOne(pi: ExtensionAPI): void {
 	registerNodeCommands(pi, st);
 	registerTaskCommands(pi, st, slugCompletions(st));
 	registerPrivacyCommands(pi, st, slugCompletions(st), () => updateStatus(st));
-	registerGuiCommands(pi, st);
+	registerJobCommands(pi, st);
+	pi.on("session_start", async (_e, ctx) => {
+		setViewSink(ctx.mode === "tui" ? undefined : (v) => (st.ctx ?? ctx).ui.notify([v.title, ...v.lines].join("\n"), v.level ?? "info"));
+	});
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (pi.getFlag("no-hub")) return;
@@ -106,13 +109,12 @@ export default function piOne(pi: ExtensionAPI): void {
 			return;
 		}
 		await st.close();
-		const wanted = pi.getFlag("hub") === true || process.env.PI_ONE_HUB === "1" || !!process.env.PI_ONE_GUI;
+		const wanted = pi.getFlag("hub") === true || process.env.PI_ONE_HUB === "1";
 		if (!wanted) return;
-		// One hub at a time: the TUI and the GUI (pi under hubd) must not run node sessions together.
-		const lock = acquireLock("hub", process.env.PI_ONE_GUI ? "gui" : "tui");
+		// One hub at a time: two hubs would run the same node sessions together.
+		const lock = acquireLock("hub", ctx.mode);
 		if (!lock.ok) {
-			const who = lock.holder.owner === "gui" ? "the pi-one GUI" : "another pi hub session";
-			ctx.ui.notify(`pi-one: ${who} is running (pid ${lock.holder.pid}). This session runs without the hub; close the other one first.`, "warning");
+			ctx.ui.notify(`pi-one: another hub (${lock.holder.owner}) is running (pid ${lock.holder.pid}). This session runs without the hub; close the other one first.`, "warning");
 			return;
 		}
 		st.releaseLock = lock.release;
@@ -136,8 +138,8 @@ export default function piOne(pi: ExtensionAPI): void {
 		attachTaskEvents(pi, st, () => updateStatus(st));
 		// Tell the user once if bd is missing; everything else keeps working.
 		void hub.tasks().catch((e: Error) => ctx.ui.notify(e.message, "warning"));
-		// Automatic session management: never touches the focused node, nodes open in the GUI, or nodes with Claude Code jobs.
-		hub.lifecycle.protect = () => [st.focusId, ...st.guiOpen, ...hub.claude.activeNodeIds()];
+		// Automatic session management: never touches the focused node or nodes with Claude Code jobs.
+		hub.lifecycle.protect = () => [st.focusId, ...hub.claude.activeNodeIds()];
 		// Claude Code jobs of the hub come back as messages that start (or follow up) a hub turn.
 		st.inbox = new ResultInbox({
 			state: () => {
@@ -153,10 +155,8 @@ export default function piOne(pi: ExtensionAPI): void {
 		});
 		hub.claude.events.on("finished", (job) => {
 			st.inbox?.push(job);
-			if (job.origin === "gui" && job.state === "failed") (st.ctx ?? ctx).ui.notify(`${job.harness.label} ${job.id} in ${job.slug} failed: ${job.error ?? "error"}`, "error");
+			if (job.origin === "user" && job.state === "failed") (st.ctx ?? ctx).ui.notify(`${job.harness.label} ${job.id} in ${job.slug} failed: ${job.error ?? "error"}`, "error");
 		});
-		// Listeners end with hub.claude.dispose() when the hub closes.
-		streamJobs(st);
 		let statusTimer: NodeJS.Timeout | undefined;
 		hub.claude.events.on("changed", () => {
 			statusTimer ??= setTimeout(() => {
@@ -280,8 +280,6 @@ export async function runNodeTurn(
 	let current = "";
 	const tools: string[] = [];
 	let requestRender: (() => void) | undefined;
-	// GUI (RPC mode): stream as JSON events instead of a terminal widget.
-	const gui = ctx.mode !== "tui" ? guiStream(ctx, "node", node.slug) : undefined;
 	if (ctx.hasUI) {
 		ctx.ui.setWidget(STREAM_WIDGET, (tui, theme) => {
 			requestRender = () => tui.requestRender();
@@ -313,9 +311,7 @@ export async function runNodeTurn(
 				current = `${e.name} ${summarizeArgs(e.args)}`;
 			} else if (e.type === "tool_end") current = "";
 			requestRender?.();
-			gui?.update(streamed, current || undefined);
 		}, opts);
-		gui?.done(result.error, result.text);
 		const details: NodeReplyDetails = {
 			slug: node.slug,
 			title: node.title,
@@ -329,12 +325,16 @@ export async function runNodeTurn(
 			modelNote: result.modelNote,
 		};
 		// quiet: called from a hub tool; the reply becomes the tool result instead of a message.
-		if (!opts.quiet) pi.sendMessage({ customType: NODE_REPLY_TYPE, content: result.text || (result.aborted ? "(aborted)" : "(no text reply)"), display: true, details });
+		if (!opts.quiet) {
+			const reply = result.text || (result.aborted ? "(aborted)" : "(no text reply)");
+			pi.sendMessage({ customType: NODE_REPLY_TYPE, content: reply, display: true, details });
+			// ACP front ends (agent-shell via pi-acp) show no custom messages, only notifications.
+			if (ctx.mode !== "tui") ctx.ui.notify(`◆ ${node.slug}:\n${reply}`, result.error ? "error" : "info");
+		}
 		logEvent("routing", { action: "reply", from: node.slug, aborted: result.aborted, error: result.error ?? null, toolCalls: result.toolCalls });
 		return result;
 	} catch (e) {
 		ctx.ui.notify(`${node.slug}: ${(e as Error).message}`, "error");
-		gui?.done((e as Error).message);
 		return undefined;
 	} finally {
 		unsubEsc();
@@ -352,7 +352,7 @@ function summarizeArgs(args: unknown): string {
 
 export async function updateStatus(st: HubState): Promise<void> {
 	const ctx = st.ctx;
-	// The status line is a terminal widget; the GUI reads the graph itself.
+	// The status line is a terminal widget.
 	if (!ctx?.hasUI || ctx.mode !== "tui" || st.mode !== "hub" || !st.hub) return;
 	const { tasks } = await st.hub.readyTasks().catch(() => ({ tasks: [] as unknown[] }));
 	const f = st.focus;

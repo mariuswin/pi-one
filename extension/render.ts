@@ -74,7 +74,7 @@ export function registerRenderers(pi: ExtensionAPI): void {
 }
 
 /** Shows a TUI-only block in the transcript (not sent to the model). */
-/** Set in RPC mode (GUI): views are also sent to the client, which cannot render session entries. */
+/** Set outside the TUI: ACP front ends (agent-shell via pi-acp) cannot render session entries, so views also go there as notifications. */
 let viewSink: ((v: ViewData) => void) | undefined;
 export function setViewSink(sink: ((v: ViewData) => void) | undefined): void {
 	viewSink = sink;

@@ -32,8 +32,8 @@ import type { Harness, HarnessEvent, HarnessRunOptions, HarnessRunResult, Permis
 type ClaudePermissionMode = PermissionMode;
 
 export type JobState = "queued" | "running" | "done" | "failed" | "aborted";
-/** Who asked: the hub model (result goes back into the hub conversation) or the user in the GUI. */
-export type JobOrigin = "hub" | "gui";
+/** Who asked: the hub model (result goes back into the hub conversation) or the user (/claude). */
+export type JobOrigin = "hub" | "user";
 
 export interface JobRequest {
 	node: NodeRow;

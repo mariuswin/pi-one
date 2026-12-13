@@ -38,8 +38,6 @@ export class HubState {
 	focusId: string | undefined;
 	ctx: ExtensionContext | undefined;
 	timers: NodeJS.Timeout[] = [];
-	/** Nodes open in GUI tabs (hubd): protected from the session management like the focus. */
-	guiOpen = new Set<string>();
 	/** Hands finished Claude Code jobs of the hub back to the hub conversation. */
 	inbox: ResultInbox | undefined;
 	/** A hub run (agent_start … agent_settled) is in progress. */

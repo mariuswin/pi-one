@@ -4,7 +4,7 @@ import { hubDir } from "./paths.ts";
 
 export interface LockInfo {
 	pid: number;
-	/** Who holds it: "tui" (a pi hub session), "gui" (pi under hubd) or "direct" (a node's own session). */
+	/** Who holds it: the hub's pi mode ("tui", "rpc" under agent-shell), "hub" (a hub turn in a node) or "direct" (a node's own session). */
 	owner: string;
 	since: string;
 }
