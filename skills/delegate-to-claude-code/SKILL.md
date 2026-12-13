@@ -32,7 +32,18 @@ Claude Code starts cold. Put everything it needs into `prompt`:
    stated (test commands, style, "don't add dependencies", "ask before big redesigns").
 4. **Done means**: how to verify (tests green, typecheck, a command that must work), and what to
    report back (summary of changes, files touched, open questions, anything it could not do).
+   It must be checkable against something other than the brief itself: "confirm you copied what
+   I wrote" is not verification.
 5. **Git**: say explicitly whether it may commit or push. Default: commit nothing, push nothing.
+6. **Facts and sources**: every external fact that will end up in the result (a standard's
+   clause, a part number, a limit value) is either given as
+   `read: <verbatim excerpt> — <URL, page or clause, date accessed>` or labelled `from memory`.
+   Never ask for "plausible", "realistic" or "typical" references or values. A citation nobody
+   opened must be declared an assumption in the artefact, not dressed as a real one.
+
+When the work depends on external documents, fetch them yourself first and put the excerpts in
+the brief: Claude Code's sandbox often cannot get past 403s, paywalls or JavaScript-only pages.
+Do not send a follow-up job at sources a job has already failed to fetch.
 
 Pass the user's request through faithfully. Do not invent requirements, and do not drop ones the
 user gave. If the request is ambiguous in a way that changes the result, ask the user before
@@ -68,6 +79,10 @@ vaults: Claude Code is an external model.
 - Read the answer critically. Check claims that matter (e.g. "tests pass") against what it
   reports running; if something is unclear, send a follow-up `claude_code` job in the same
   session instead of guessing.
+- An open question in the result that says something is not ready (unverified, "confirm before
+  showing", "not tested") blocks pushing and publishing until it is resolved.
+- Before reporting, check one load-bearing claim yourself with a read-only command (diff stat,
+  grep for the markers, the test log) rather than trusting the self-report.
 - Report to the user in a few lines: what was done, what is verified, what is open, and any
   decision they need to make. Mention the job id.
 - Big or risky follow-ups (deleting data, pushing, publishing) go back to the user first.
