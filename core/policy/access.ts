@@ -78,7 +78,7 @@ export interface NodeAccess {
 	ro: string[];
 	/** File tools may read the home folder, except `hidden`. Bash does not see it. */
 	readHome: boolean;
-	/** Never readable for this node: private folders (for normal nodes), vaults, hidden home entries. */
+	/** Never readable for this node: private folders (for normal nodes), hidden home entries. */
 	hidden: string[];
 	deny: string[];
 	policy: PolicyConfig;
@@ -97,10 +97,9 @@ function hiddenHomeEntries(): string[] {
 	}
 }
 
-/** Folders private nodes and vaults live in: hidden from normal nodes. */
+/** Folders private nodes live in: hidden from normal nodes. */
 export function privateRoots(graph: GraphStore, policy: PolicyConfig): string[] {
 	const roots = policy.private.map(expand);
-	for (const v of graph.listVaults()) roots.push(v.path);
 	for (const n of graph.listNodes()) if (n.cwd && !tooBroad(n.cwd) && graph.isPrivate(n.id)) roots.push(n.cwd);
 	return unique(roots.map(real));
 }

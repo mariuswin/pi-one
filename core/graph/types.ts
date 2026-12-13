@@ -3,7 +3,6 @@ export type ModelClass = "strong" | "medium" | "cheap";
 export type EdgeType = "depends_on" | "shares" | "references";
 export type ItemKind = "fact" | "decision" | "todo" | "preference" | "property";
 export type Visibility = "private" | "parent" | "global";
-export type VaultKind = "obsidian" | "plain" | "other";
 
 /** Built-in node kinds. Additional kinds can be added as kinds/<kind>.md templates. */
 export const BUILTIN_KINDS = ["coding", "tasks", "notes", "area", "general"] as const;
@@ -133,12 +132,3 @@ export interface NewItem {
 	visibility?: Visibility;
 }
 
-export interface VaultRow {
-	id: string;
-	node_id: string;
-	path: string;
-	kind: VaultKind;
-	is_default: number;
-	detected_at: string;
-	structured_at: string | null;
-}

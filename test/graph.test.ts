@@ -87,7 +87,7 @@ describe("search and status", () => {
 	});
 });
 
-describe("edges, items, rules, vaults", () => {
+describe("edges and items", () => {
 	it("keeps the hierarchy out of the edge table", () => {
 		const a = g.createNode({ kind: "area", title: "A" });
 		const b = g.createNode({ kind: "area", title: "B" });
@@ -113,33 +113,6 @@ describe("edges, items, rules, vaults", () => {
 		g.addItem({ nodeId: c.id, kind: "fact", text: "private" });
 		g.addItem({ nodeId: o.id, kind: "fact", text: "global", visibility: "global" });
 		expect(g.visibleItems(p.id).map((i) => i.text).sort()).toEqual(["global", "to parent"]);
-	});
-
-	it("resolves rule pins with inheritance", () => {
-		const p = g.createNode({ kind: "area", title: "P" });
-		const c = g.createNode({ kind: "general", title: "C", parentId: p.id });
-		g.pinRules(p.id, "core", "1.0.0");
-		g.pinRules(p.id, "iso13849-plr", "0.1.0");
-		g.pinRules(c.id, "iso13849-plr", "0.2.0");
-		const eff = g.effectiveRules(c.id).sort((a, b) => a.pack.localeCompare(b.pack));
-		expect(eff).toEqual([
-			{ pack: "core", version: "1.0.0", from: "p" },
-			{ pack: "iso13849-plr", version: "0.2.0", from: "c" },
-		]);
-	});
-
-	it("registers each vault path once and only on notes nodes", () => {
-		const n1 = g.createNode({ kind: "notes", title: "V1" });
-		const n2 = g.createNode({ kind: "notes", title: "V2" });
-		const coding = g.createNode({ kind: "coding", title: "C" });
-		const v = g.addVault(n1.id, "/tmp/vault-a", "obsidian");
-		expect(v.is_default).toBe(1);
-		expect(rule(() => g.addVault(n2.id, "/tmp/vault-a/", "plain"))).toBe("vault-unique");
-		expect(rule(() => g.addVault(coding.id, "/tmp/vault-b", "plain"))).toBe("vault-notes-node");
-		const v2 = g.addVault(n2.id, "/tmp/vault-b", "plain");
-		expect(v2.is_default).toBe(0);
-		g.setDefaultVault(v2.id);
-		expect(g.defaultVault()?.path).toBe("/tmp/vault-b");
 	});
 });
 

@@ -20,7 +20,7 @@ import { initZoom } from "./zoom";
 function WebviewApp() {
 	const saved = (vscode?.getState() as { slug?: string } | undefined)?.slug;
 	const [slug, setSlug] = useState<string | undefined>(saved);
-	const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [], vaults: [] });
+	const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [] });
 
 	const open = useCallback((s: string | undefined) => {
 		setSlug(s);

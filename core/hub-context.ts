@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { GraphStore } from "./graph/store.ts";
-import type { NodeRow, VaultRow } from "./graph/types.ts";
+import type { NodeRow } from "./graph/types.ts";
 import type { ReadyTaskInfo } from "./hub.ts";
 
 /** How the hub runs the repair CLI: with the node binary pi itself runs on. */
@@ -31,7 +31,6 @@ export interface HubMapInput {
 	graph: GraphStore;
 	focus?: NodeRow;
 	ready: ReadyTaskInfo[];
-	vaults: VaultRow[];
 	tasksNote?: string;
 	/** Recent changes of the automatic session management, one line each (newest first). */
 	changes?: string[];
@@ -41,13 +40,13 @@ export interface HubMapInput {
 	harnesses?: string[];
 }
 
-/** The hub's system-prompt section: map of all active nodes (L0), focus, ready tasks, vaults. */
-export function buildHubMap({ graph, focus, ready, vaults, tasksNote, changes = [], jobs = [], harnesses = [] }: HubMapInput): string {
+/** The hub's system-prompt section: map of all active nodes (L0), focus, ready tasks. */
+export function buildHubMap({ graph, focus, ready, tasksNote, changes = [], jobs = [], harnesses = [] }: HubMapInput): string {
 	const tree = renderTree(graph, { focusId: focus?.id });
 	const archived = graph.listNodes({ status: "archived" }).filter((n) => !n.merged_into);
 	const out: string[] = [
 		"You are the hub of a graph of work sessions (nodes). Each node is its own pi session with its own context:",
-		"coding repos, planning, notes vaults, life areas. You see only this map, not the nodes' conversations.",
+		"coding repos, planning, life areas. You see only this map, not the nodes' conversations.",
 		"Answer overview questions yourself. Act instead of telling the user to type commands:",
 		"- a question or a short task for a node: node_send (you get its reply and can combine replies of several nodes;",
 		"  only one node works at a time, so send to several nodes one after another, never in parallel);",
@@ -84,14 +83,6 @@ export function buildHubMap({ graph, focus, ready, vaults, tasksNote, changes = 
 		"## Ready tasks",
 		...(ready.length ? ready.slice(0, 30).map((t) => `- ${t.id} ${t.title}${t.owner ? ` @${t.owner}` : ""}${t.due ? ` due ${t.due}` : ""}`) : [tasksNote ?? "(none)"]),
 		...(ready.length > 30 ? [`… and ${ready.length - 30} more (/ready)`] : []),
-		"",
-		"## Vaults",
-		...(vaults.length
-			? vaults.map((v) => {
-					const n = graph.getNode(v.node_id);
-					return `- ${n?.slug ?? v.node_id}: ${v.path} (${v.kind}${v.is_default ? ", default" : ""})`;
-				})
-			: ["(none yet; /vault scan <dir> or /vault new <dir>)"]),
 	];
 	return out.join("\n");
 }

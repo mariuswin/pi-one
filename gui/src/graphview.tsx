@@ -13,7 +13,7 @@ import { HubBanner, post, root, useHubConnection } from "./webview-host";
 import { initZoom } from "./zoom";
 
 function GraphApp() {
-	const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [], vaults: [] });
+	const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [] });
 	const [error, setError] = useState<string>();
 	const load = useCallback(
 		() =>

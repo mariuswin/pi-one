@@ -20,12 +20,10 @@ import { NODE_MARKER, type NodeTurnResult } from "../core/runtime/runtime.ts";
 import { flagString, parseArgs } from "./args.ts";
 import { type NodeReplyDetails, registerRenderers, showView } from "./render.ts";
 import { FOCUS_ENTRY, HubState } from "./state.ts";
-import { registerVaultCommands } from "./notes.ts";
 import { registerPrivacyCommands, runOnboarding } from "./privacy.ts";
 import { registerHubTools } from "./hub-tools.ts";
 import { guiStream, registerGuiCommands, streamJobs } from "./gui.ts";
 import { acquireLock } from "../core/lock.ts";
-import { attachRuleEvents, registerRuleCommands } from "./rules.ts";
 import { attachTaskEvents, registerTaskCommands } from "./tasks.ts";
 
 const STATUS_WIDGET = "pi-one";
@@ -39,9 +37,7 @@ export default function piOne(pi: ExtensionAPI): void {
 	registerRenderers(pi);
 	registerNodeCommands(pi, st);
 	registerTaskCommands(pi, st, slugCompletions(st));
-	registerRuleCommands(pi, st);
 	registerPrivacyCommands(pi, st, slugCompletions(st), () => updateStatus(st));
-	registerVaultCommands(pi, st, (node, text, ctx, opts) => runNodeTurn(pi, st, node, text, ctx, opts), () => updateStatus(st));
 	registerGuiCommands(pi, st);
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -84,7 +80,6 @@ export default function piOne(pi: ExtensionAPI): void {
 		st.focusId = n && n.status !== "archived" ? n.id : undefined;
 		hub.events.on("notice", ({ level, text }) => st.ctx?.ui.notify(text, level));
 		attachTaskEvents(pi, st, () => updateStatus(st));
-		attachRuleEvents(pi, st);
 		// Tell the user once if bd is missing; everything else keeps working.
 		void hub.tasks().catch((e: Error) => ctx.ui.notify(e.message, "warning"));
 		// A broken ~/.pi/hub/harnesses.json leaves out the broken entries; say which.
@@ -183,7 +178,6 @@ export default function piOne(pi: ExtensionAPI): void {
 				graph: st.hub.graph,
 				focus: st.focus,
 				ready: tasks,
-				vaults: st.hub.graph.listVaults(),
 				tasksNote: note,
 				changes: st.hub.lifecycle.recent({ since: new Date(Date.now() - 86_400_000).toISOString(), limit: 8 }),
 				jobs: st.hub.claude.describeActive(),

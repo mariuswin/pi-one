@@ -203,7 +203,6 @@ describe("home folder rules", () => {
 			const policy = { ...DEFAULT_POLICY, private: ["~/Phone"] };
 			const a = graph.createNode({ kind: "coding", title: "A", cwd: join(home, "code", "a") });
 			const vault = graph.createNode({ kind: "notes", title: "Vault", cwd: join(home, "Vault"), private: true });
-			graph.addVault(vault.id, join(home, "Vault"), "plain");
 			const acc = nodeAccess(graph, a, policy);
 			const check = (p: string, w = false) => rule(() => checkPath(acc, p, acc.root, w, a.slug));
 			expect(check(join(home, "code", "b", "lib.ts"))).toBe("allowed");

@@ -195,12 +195,11 @@ describe("vscode extension: starting hubd", () => {
 		return p;
 	}
 
-	it("picks the setting, then pi-one-hubd, then a checkout with node, then the desktop window", () => {
+	it("picks the setting, then pi-one-hubd, then a checkout with node", () => {
 		const l = tempLayout();
 		const pathDir = join(l.root, "bin");
 		const none = startCandidates({ env: { PATH: pathDir } });
 		expect(none).toEqual([]);
-		const gui = bin(pathDir, "pi-one-gui");
 		const node = bin(pathDir, "node");
 		const checkout = join(l.work, "pi-one");
 		mkdirSync(join(checkout, "hubd"), { recursive: true });
@@ -208,11 +207,10 @@ describe("vscode extension: starting hubd", () => {
 		writeFileSync(join(checkout, "hubd", "main.ts"), "");
 		expect(startCandidates({ folders: [l.work, checkout], env: { PATH: pathDir } }).map((c) => c.argv)).toEqual([
 			[node, "--experimental-transform-types", "--no-warnings", join(checkout, "hubd", "main.ts")],
-			[gui],
 		]);
 		const hubd = bin(pathDir, "pi-one-hubd");
 		const all = startCandidates({ setting: "my-hubd --x", folders: [checkout], env: { PATH: pathDir } });
-		expect(all.map((c) => c.label)).toEqual(["piOne.hubStartCommand", "pi-one-hubd", `node ${join(checkout, "hubd", "main.ts")}`, "pi-one-gui (desktop window)"]);
+		expect(all.map((c) => c.label)).toEqual(["piOne.hubStartCommand", "pi-one-hubd", `node ${join(checkout, "hubd", "main.ts")}`]);
 		expect(all[0]).toMatchObject({ argv: ["my-hubd --x"], shell: true });
 		expect(all[1]!.argv).toEqual([hubd]);
 		expect(startCandidates({ setting: ["a", "b"], env: { PATH: "" } })).toEqual([{ argv: ["a", "b"], label: "piOne.hubStartCommand" }]);

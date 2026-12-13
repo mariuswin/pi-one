@@ -1,7 +1,7 @@
 {
   "name": "pi-one",
   "version": "0.2.0",
-  "description": "One session, many contexts: a hub extension for the pi coding agent with a session graph, Beads tasks, a clingo rule engine and notes vaults.",
+  "description": "One session, many contexts: a hub extension for the pi coding agent that manages your sessions, shares tasks across them and delegates to Claude Code.",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -25,13 +25,10 @@
     "hubd": "node --experimental-transform-types --no-warnings hubd/main.ts",
     "gui": "node --experimental-transform-types --no-warnings hubd/main.ts --open",
     "gui:build": "npm --prefix gui ci && npm --prefix gui run build",
-    "app:build": "cargo build --release --manifest-path gui/src-tauri/Cargo.toml",
-    "app": "gui/src-tauri/target/release/pi-one-gui",
     "vscode:build": "npm --prefix gui run build:webview && tsc -p vscode && esbuild vscode/src/extension.ts --bundle --platform=node --format=cjs --target=node18 --external:vscode --outfile=vscode/out/extension.cjs",
     "vscode:package": "npm run vscode:build && cp LICENSE vscode/LICENSE && cd vscode && vsce package --no-dependencies --out pi-one.vsix"
   },
   "dependencies": {
-    "clingo-wasm": "0.6.0",
     "ws": "8.23.2"
   },
   "peerDependencies": {

@@ -69,7 +69,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
 		const cands = startCandidates({ setting: config().get("hubStartCommand"), folders });
 		start = { label: cands[0]?.label ?? "", until: Date.now() + START_TIMEOUT_MS, log, logFrom };
 		if (!cands.length) {
-			start = { label: "", log, logFrom, error: "Nothing to start the hub with: no piOne.hubStartCommand, no pi-one-hubd or pi-one-gui on PATH, and no pi-one checkout (PI_ONE_DIR or an open folder) with node on PATH." };
+			start = { label: "", log, logFrom, error: "Nothing to start the hub with: no piOne.hubStartCommand, no pi-one-hubd on PATH, and no pi-one checkout (PI_ONE_DIR or an open folder) with node on PATH." };
 			return void render(true);
 		}
 		// A custom hubDir must reach the hubd we start, or it would write hubd.json elsewhere.

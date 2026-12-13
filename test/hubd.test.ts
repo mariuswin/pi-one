@@ -265,14 +265,13 @@ describe("hubd http", () => {
 });
 
 describe("hubd graph json for the Docs view", () => {
-	it("lists vaults and the folder each node's Markdown files come from", () => {
+	it("names the folder each node's Markdown files come from", () => {
 		const l = tempLayout();
 		const g = new GraphStore(":memory:");
 		const notesDir = join(l.work, "notes");
 		mkdirSync(notesDir, { recursive: true });
 		const proj = g.createNode({ kind: "coding", title: "Proj", cwd: join(l.work, "proj") });
-		const notes = g.createNode({ kind: "notes", title: "Notes", private: true });
-		g.addVault(notes.id, notesDir, "obsidian");
+		const notes = g.createNode({ kind: "notes", title: "Notes", cwd: notesDir, private: true });
 		const home = g.createNode({ kind: "general", title: "Home", cwd: process.env.HOME });
 		const old = g.createNode({ kind: "coding", title: "Old", cwd: join(l.work, "old") });
 		g.updateNode(old.id, { status: "archived" });
@@ -282,7 +281,5 @@ describe("hubd graph json for the Docs view", () => {
 		expect(root(notes.id)).toBe(notesDir);
 		expect(root(home.id)).toBeNull(); // never the whole home folder
 		expect(root(old.id)).toBeNull();
-		expect(j.vaults).toEqual([{ slug: "notes", path: notesDir, kind: "obsidian", isDefault: expect.any(Boolean), private: true }]);
-		expect(graphJson(new GraphStore(":memory:")).vaults).toEqual([]);
 	});
 });

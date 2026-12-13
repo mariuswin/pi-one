@@ -1,7 +1,7 @@
 /**
  * File access of the GUI. The GUI is the user, but a local web server is still a target (other
  * local programs, a malicious page that learned the port), so files are limited to the folders of
- * nodes, the vaults and the task views; hidden entries and secret files (policy deny list) are
+ * nodes and the task views; hidden entries and secret files (policy deny list) are
  * refused; only Markdown can be written.
  */
 import { mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -34,7 +34,6 @@ export class FileAccessError extends Error {
 export function fileRoots(graph: GraphStore): string[] {
 	const roots = [
 		...graph.listNodes({ status: ["active", "dormant"] }).map((n) => n.cwd),
-		...graph.listVaults().map((v) => v.path),
 		hubPaths.views(),
 	].filter((p): p is string => !!p && !tooBroad(p));
 	return [...new Set(roots.map(real))];
@@ -45,7 +44,7 @@ export function checkFile(graph: GraphStore, path: string, mode: "read" | "write
 	if (!path || !path.startsWith(sep)) throw new FileAccessError(400, "An absolute path is needed.");
 	const p = real(path);
 	const root = fileRoots(graph).find((r) => within(p, r));
-	if (!root) throw new FileAccessError(403, "This file is outside the folders of your nodes, vaults and task views.");
+	if (!root) throw new FileAccessError(403, "This file is outside the folders of your nodes and task views.");
 	if (relative(root, p).split(sep).some((seg) => seg.startsWith("."))) throw new FileAccessError(403, "Hidden files and folders are not opened.");
 	if (isDenied(p, loadPolicy().policy.deny)) throw new FileAccessError(403, "This looks like a secret file; it is not opened.");
 	const ext = extname(p).toLowerCase();

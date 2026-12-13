@@ -1,7 +1,6 @@
 /**
- * Documents: the registered notes vaults and the folders of the nodes, each with its Markdown files.
- * Opening a file shows it as a document page (DocView). The GUI never scans folders on its own:
- * vaults are registered in pi with /vault scan, which asks before it reads anything.
+ * Documents: the folders of the nodes, each with its Markdown files.
+ * Opening a file shows it as a document page (DocView).
  */
 import { useEffect, useMemo, useState } from "react";
 import { api, type Graph, type GraphNode } from "../api";
@@ -17,12 +16,10 @@ interface Root {
 
 export function DocsView({ graph, onOpenFile }: { graph: Graph; onOpenFile: (path: string) => void }) {
 	const [filter, setFilter] = useState("");
-	const vaultSlugs = new Set(graph.vaults.map((v) => v.slug));
-	const vaults: Root[] = graph.vaults.map((v) => ({ key: `v:${v.slug}`, slug: v.slug, label: v.slug, path: v.path, private: v.private, badge: v.isDefault ? "default" : undefined }));
 	const folders: Root[] = useMemo(() => {
-		const seen = new Set(graph.vaults.map((v) => v.path));
+		const seen = new Set<string>();
 		return graph.nodes
-			.filter((n: GraphNode) => n.filesRoot && !vaultSlugs.has(n.slug) && n.status !== "archived")
+			.filter((n: GraphNode) => n.filesRoot && n.status !== "archived")
 			.filter((n) => (seen.has(n.filesRoot!) ? false : (seen.add(n.filesRoot!), true)))
 			.sort((a, b) => a.slug.localeCompare(b.slug))
 			.map((n) => ({ key: `n:${n.slug}`, slug: n.slug, label: n.title, path: n.filesRoot!, private: n.private }));
@@ -36,19 +33,6 @@ export function DocsView({ graph, onOpenFile }: { graph: Graph; onOpenFile: (pat
 					<h2>Documents</h2>
 					<input className="search" placeholder="Filter files…" value={filter} onChange={(e) => setFilter(e.target.value)} />
 				</div>
-
-				<h3>Notes vaults</h3>
-				{vaults.length ? (
-					vaults.map((r) => <RootSection key={r.key} root={r} filter={filter} onOpenFile={onOpenFile} startOpen={vaults.length === 1} />)
-				) : (
-					<div className="docs-empty">
-						<p>No notes vault is registered yet.</p>
-						<p>
-							To add one, run <code>/vault scan &lt;folder&gt;</code> in pi (for example <code>/vault scan ~/Notes</code>). pi shows what it found and asks before
-							registering anything. The GUI does not scan folders itself.
-						</p>
-					</div>
-				)}
 
 				<h3>Node folders</h3>
 				{folders.length ? folders.map((r) => <RootSection key={r.key} root={r} filter={filter} onOpenFile={onOpenFile} />) : <div className="muted">No node has a folder of its own yet.</div>}

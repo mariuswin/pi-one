@@ -313,7 +313,7 @@ export function checkRename(graph: GraphStore, slug: string, newSlug: string): N
  * Gives a node a new slug; its id, sessions, items and history stay (they are keyed by id or path).
  * What is named by slug moves along in the same change: the hub workspace folder
  * (~/.pi/hub/nodes/<slug>, with every node folder and grant inside it), the task view
- * (<vault>/Tasks/<slug>.md or ~/.pi/hub/views/<slug>.md) and its snapshot. The tasks' owner label
+ * (~/.pi/hub/views/<slug>.md) and its snapshot. The tasks' owner label
  * (node:<slug> in Beads) is not in this database; the caller renames it (TaskService.renameOwner).
  */
 export function renameNode(graph: GraphStore, slug: string, newSlug: string): LifecycleEventRow {

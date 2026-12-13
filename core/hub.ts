@@ -4,13 +4,13 @@ import { dirname, join, resolve } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { GraphStore } from "./graph/store.ts";
-import type { ItemRow, LifecycleEventRow, ModelClass, NewNode, NodeRow, VaultKind, VaultRow } from "./graph/types.ts";
+import type { ItemRow, LifecycleEventRow, ModelClass, NewNode, NodeRow } from "./graph/types.ts";
 import type { Task, TaskOrigin } from "./tasks/types.ts";
 import { hubDir, hubPaths } from "./paths.ts";
 import { loadKinds, type KindTemplate } from "./runtime/kinds.ts";
 import { type ResolvableClass, resolveModelClassFresh } from "./runtime/models.ts";
 import { NodeRuntime } from "./runtime/runtime.ts";
-import { summarizeNode, type Topic } from "./runtime/summaries.ts";
+import { summarizeNode } from "./runtime/summaries.ts";
 import { Lifecycle } from "./lifecycle/lifecycle.ts";
 import { lifecycleTools } from "./lifecycle/tools.ts";
 import { applyImport, type ImportPlan, type ImportResult, readTranscript } from "./import/sessions.ts";
@@ -19,9 +19,6 @@ import { ClaudeJobs } from "./claude/jobs.ts";
 import { claudeCodeTool, claudeJobsTool, delegateTool, nodeCreateTool } from "./claude/tools.ts";
 import { privateByPath, tooBroad } from "./policy/access.ts";
 import { logEvent } from "./log.ts";
-import { notesTools } from "./notes/tools.ts";
-import { vaultTitle } from "./notes/vaults.ts";
-import { RuleEngine, type RulesRunResult } from "./rules/engine.ts";
 import { BD_VERSION, BdClient, BdMissingError } from "./tasks/bd.ts";
 import { TaskService } from "./tasks/service.ts";
 import { TaskViews } from "./tasks/views.ts";
@@ -43,7 +40,6 @@ export interface HubEvents {
 	task_done: [{ task: Task; origin: TaskOrigin }];
 	item_changed: [{ node: NodeRow; item: ItemRow }];
 	notice: [{ level: "info" | "warning" | "error"; text: string }];
-	rules_ran: [{ result: RulesRunResult; trigger: string }];
 	/** The automatic session management (or an undo) changed the graph. */
 	graph_changed: [{ events: LifecycleEventRow[]; text: string }];
 }
@@ -60,8 +56,6 @@ export interface HubOptions {
 	/** Tool patterns turned off in every node session (the hub's --no-web; see node-tools.ts). */
 	hubDenyTools?: () => string[];
 	graphPath?: string;
-	/** Rule pack search path (default: ~/.pi/hub/rules, then the bundled packs). */
-	rulePackDirs?: string[];
 	/** Overrides for the Beads client (tests). */
 	bd?: { beadsDir?: string; bin?: string; env?: Record<string, string> };
 	agentDir?: string;
@@ -75,7 +69,6 @@ export class Hub {
 	readonly events = new EventEmitter<HubEvents>();
 	readonly kinds: Map<string, KindTemplate>;
 	readonly runtime: NodeRuntime | undefined;
-	readonly rules: RuleEngine;
 	/** Markdown task lists; started by the hub extension in hub mode only. */
 	readonly views: TaskViews;
 	/** Automatic session management: summaries, split, compaction, dormant/archive, merge. */
@@ -83,7 +76,7 @@ export class Hub {
 	/** Delegations to Claude Code and the other harnesses, running in the background (queued per session, parallel across sessions). */
 	readonly claude: ClaudeJobs;
 	private modelRuntimePromise: Promise<ModelRuntime> | undefined;
-	/** Extra shared-tool providers (tasks, notes) registered by later modules. */
+	/** Extra shared-tool providers (tasks, past sessions) registered by later modules. */
 	private readonly toolProviders: ((owner: NodeRow | undefined) => ToolDefinition[])[] = [];
 	/** Supplies ready tasks for the hub map and widget; replaced by the tasks module. */
 	readyTasks: () => Promise<{ tasks: ReadyTaskInfo[]; note?: string }> = async () => ({ tasks: [], note: "(task tracking not set up)" });
@@ -96,26 +89,12 @@ export class Hub {
 		this.lifecycle = new Lifecycle(this);
 		this.claude = new ClaudeJobs(this);
 		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
-		this.addToolProvider((owner) => notesTools(this, owner));
 		this.addToolProvider((owner) => pastSessionTools(this, owner));
 		// Hub-only tools: act on the graph and delegate to Claude Code.
 		this.addToolProvider((owner) =>
 			owner ? [] : [nodeCreateTool(this), claudeCodeTool(this), ...(this.claude.harnesses.list.length > 1 ? [delegateTool(this)] : []), claudeJobsTool(this), ...lifecycleTools(this)],
 		);
-		this.rules = new RuleEngine(this.graph, () => this.tasks(), opts.rulePackDirs);
 		this.views = new TaskViews(this.graph, () => this.tasks());
-		// Rule triggers: completed tasks and property changes re-derive tasks of nodes with rule packs.
-		this.events.on("task_done", ({ task, origin }) => {
-			if (origin === "rules" || !task.owner) return;
-			const n = this.graph.getBySlug(task.owner);
-			if (n && this.rules.hasRules(n)) void this.runRules(n.slug, `task_done ${task.id}`);
-		});
-		this.onItem((node, item) => {
-			if (item.kind !== "property") return;
-			for (const n of [node, ...this.graph.descendants(node.id)]) {
-				if (n.status !== "archived" && this.rules.hasRules(n)) void this.runRules(n.slug, `property ${item.key}`);
-			}
-		});
 		this.readyTasks = async () => {
 			try {
 				const ready = await (await this.tasks()).ready();
@@ -205,14 +184,6 @@ export class Hub {
 		return node;
 	}
 
-	/** Registers a vault as its own notes node (cwd = vault). */
-	registerVault(path: string, kind: VaultKind, parentId?: string): { node: NodeRow; vault: VaultRow } {
-		if (this.graph.listVaults().some((v) => v.path === resolve(path))) throw new Error(`${resolve(path)} is already registered.`);
-		const node = this.createNode({ kind: "notes", title: vaultTitle(path), cwd: path, parentId });
-		const vault = this.graph.addVault(node.id, path, kind);
-		return { node, vault };
-	}
-
 	nodeContext(node: NodeRow): string {
 		const path = this.graph.path(node.id).map((n) => n.slug).join(" / ");
 		const parent = node.parent_id ? this.graph.getNode(node.parent_id) : undefined;
@@ -224,7 +195,7 @@ export class Hub {
 		if (parent?.summary_l1 && (!this.graph.isPrivate(parent.id) || this.graph.isPrivate(node.id))) {
 			lines.push(`Parent node "${parent.title}" summary: ${parent.summary_l1}`);
 		}
-		// Set by the session management: a handover after a compaction, merged-in nodes, a split.
+		// Set by the session management: a handover after a compaction, merged-in nodes.
 		if (node.brief) lines.push("", "## Brief from earlier sessions of this node", node.brief, "Earlier sessions are readable with past_sessions.");
 		return lines.join("\n");
 	}
@@ -236,14 +207,6 @@ export class Hub {
 
 	/** Regenerates L0 and L1 of a node with the `cheap` model class (`private` for private nodes). */
 	async summarize(nodeId: string, signal?: AbortSignal): Promise<NodeRow> {
-		return (await this.summarizeDetailed(nodeId, { signal })).node;
-	}
-
-	/**
-	 * Like summarize; with `topicsMinMessages`, sessions with at least that many messages are also
-	 * checked for clearly separate projects (split candidates).
-	 */
-	async summarizeDetailed(nodeId: string, opts: { signal?: AbortSignal; topicsMinMessages?: number } = {}): Promise<{ node: NodeRow; topics?: Topic[] }> {
 		if (!this.runtime) throw new Error("Summaries need the hub runtime.");
 		const node = this.graph.requireNode(nodeId);
 		// Taken before the model call: a turn that ends meanwhile leaves the summary stale.
@@ -253,12 +216,8 @@ export class Hub {
 		const cls = this.graph.isPrivate(node.id) ? "private" : "cheap";
 		const { model, fallback } = await this.resolveModel(cls);
 		if (!model) throw new Error(`No model for class "${cls}"${fallback ? ` (${fallback})` : ""}.`);
-		const mr = await this.modelRuntime();
-		const count = session.messages.filter((m) => m.role === "user" || m.role === "assistant").length;
-		const askTopics = opts.topicsMinMessages !== undefined && count >= opts.topicsMinMessages;
-		const s = await summarizeNode(mr, model, node, session.messages, opts.signal, { askTopics });
-		const updated = this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1, summaryAt: startedAt });
-		return { node: updated, topics: askTopics ? s.topics : undefined };
+		const s = await summarizeNode(await this.modelRuntime(), model, node, session.messages, signal);
+		return this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1, summaryAt: startedAt });
 	}
 
 	/** Set by the UI: asks the user whether a node may write outside its folder. */
@@ -297,20 +256,6 @@ export class Hub {
 		if (!messages.length) return node;
 		const s = await summarizeNode(await this.modelRuntime(), model, node, messages as never, signal);
 		return this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1, summaryAt: new Date().toISOString() });
-	}
-
-	private rulesQueue: Promise<unknown> = Promise.resolve();
-
-	/** Runs the rule engine for a node (serialized) and reports the result as an event. */
-	runRules(slug: string, trigger: string): Promise<RulesRunResult> {
-		const run = async () => {
-			const result = await this.rules.run(slug);
-			this.events.emit("rules_ran", { result, trigger });
-			return result;
-		};
-		const p = this.rulesQueue.then(run, run);
-		this.rulesQueue = p.catch(() => undefined);
-		return p;
 	}
 
 	dispose(): Promise<void> | void {

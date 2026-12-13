@@ -190,4 +190,9 @@ export const migrations: string[] = [
 	ALTER TABLE session_source_v6 RENAME TO session_source;
 	CREATE INDEX session_source_node ON session_source(node_id);
 	`,
+	// 7: rule packs and notes vaults were removed (0.3).
+	`
+	DROP TABLE IF EXISTS node_rules;
+	DROP TABLE IF EXISTS vault;
+	`,
 ];

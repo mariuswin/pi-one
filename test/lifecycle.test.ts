@@ -27,7 +27,7 @@ async function setup(lifecycle: Record<string, unknown> = {}) {
 		await new Promise((r) => setTimeout(r, 20));
 		await hub.lifecycle.idle();
 	};
-	const summary = (l0: string, extra: object = {}) => fauxAssistantMessage(JSON.stringify({ l0, l1: `${l0} in detail.`, ...extra }));
+	const summary = (l0: string) => fauxAssistantMessage(JSON.stringify({ l0, l1: `${l0} in detail.` }));
 	return { l, faux, hub, settle, summary };
 }
 
@@ -56,38 +56,18 @@ describe("automatic session management", () => {
 		await hub.dispose();
 	});
 
-	it("sets quiet nodes dormant, archives them later, and undoes it", async () => {
+	it("never archives on its own; /archive-style status changes are recorded and undone", async () => {
 		const { hub } = await setup();
 		const parent = hub.createNode({ kind: "area", title: "Old area" });
 		const child = hub.createNode({ kind: "general", title: "Old topic", parentId: parent.id });
-		const vault = hub.registerVault(join(tempLayout().work, "vault"), "plain").node;
-		const changed: string[] = [];
-		hub.events.on("graph_changed", ({ text }) => changed.push(text));
-
-		const dormant = await hub.lifecycle.sweep(Date.now() + 20 * DAY);
-		expect(dormant.map((e) => e.action)).toEqual(["dormant", "dormant", "dormant"]);
-		expect(hub.graph.requireNode(parent.id).status).toBe("dormant");
-		expect(changed[0]).toMatch(/old-area set to dormant \(no activity for 20 days\)/);
-
-		// The parent waits for its child; the vault node is never archived.
-		await hub.lifecycle.sweep(Date.now() + 100 * DAY);
-		expect(hub.graph.requireNode(child.id).status).toBe("archived");
-		expect(hub.graph.requireNode(parent.id).status).toBe("dormant");
-		expect(hub.graph.requireNode(vault.id).status).toBe("dormant");
-		const second = await hub.lifecycle.sweep(Date.now() + 100 * DAY);
-		expect(second.map((e) => [e.action, e.node_id])).toEqual([["archive", parent.id]]);
-		expect(buildHubMap({ graph: hub.graph, ready: [], vaults: [] })).toContain("Archived: old-area, old-topic");
-
-		// Undo in reverse order; an older change cannot be undone first.
-		const [archiveChild] = hub.graph.lifecycleEvents({ nodeId: child.id }).filter((e) => e.action === "archive");
-		const [dormantChild] = hub.graph.lifecycleEvents({ nodeId: child.id }).filter((e) => e.action === "dormant");
-		expect(() => hub.lifecycle.undo(dormantChild!.id)).toThrow(/Undo the later change/);
-		hub.lifecycle.undo(archiveChild!.id);
-		expect(hub.graph.requireNode(child.id).status).toBe("dormant");
-		expect(hub.lifecycle.restore(hub.graph.requireNode(child.id))).toMatch(/Undone: old-topic set to dormant/);
+		expect(await hub.lifecycle.sweep(Date.now() + 400 * DAY)).toEqual([]);
 		expect(hub.graph.requireNode(child.id).status).toBe("active");
-		// The node is fresh again, so the next sweep leaves it alone.
-		expect((await hub.lifecycle.sweep(Date.now() + DAY)).some((e) => e.node_id === child.id)).toBe(false);
+
+		const e = hub.lifecycle.setStatus(hub.graph.requireNode(child.id), "archived", "by command", false);
+		expect(buildHubMap({ graph: hub.graph, ready: [] })).toContain("Archived: old-topic");
+		expect(hub.lifecycle.restore(hub.graph.requireNode(child.id))).toMatch(/Undone: old-topic archived/);
+		expect(hub.graph.requireNode(child.id).status).toBe("active");
+		expect(hub.graph.getLifecycleEvent(e.id)!.undone_at).not.toBeNull();
 		await hub.dispose();
 	});
 
@@ -131,53 +111,6 @@ describe("automatic session management", () => {
 		await hub.dispose();
 	});
 
-	it("merges topic nodes that a model finds to be the same work, once per day and within one privacy class", async () => {
-		const { faux, hub } = await setup();
-		const t1 = hub.createNode({ kind: "general", title: "Plan trip" });
-		const t2 = hub.createNode({ kind: "general", title: "Trip planning" });
-		const diary = hub.createNode({ kind: "general", title: "Diary", private: true });
-		for (const [n, l0] of [[t1, "Planning a trip to Rome."], [t2, "Rome trip: hotels and trains."], [diary, "Private diary."]] as const) {
-			hub.graph.updateNode(n.id, { summaryL0: l0, summaryAt: new Date(Date.now() + DAY).toISOString() });
-		}
-		// The most recently active node survives the merge.
-		hub.graph.updateNode(t1.id, { lastActive: new Date(Date.now() + 60_000).toISOString() });
-		// A pair across the privacy boundary is ignored even when the model names it.
-		faux.setResponses([fauxAssistantMessage('{"same": [["plan-trip", "trip-planning"], ["plan-trip", "diary"]]}')]);
-		const events = await hub.lifecycle.sweep();
-		expect(events.map((e) => hub.lifecycle.describe(e))).toEqual(["trip-planning merged into plan-trip (same work (model check))"]);
-		expect(hub.graph.requireNode(diary.id).status).toBe("active");
-		// No second model call on the same day (the faux queue is empty and would fail).
-		expect(await hub.lifecycle.sweep()).toEqual([]);
-		await hub.dispose();
-	});
-
-	it("splits a session that mixes separate projects into child nodes, once", async () => {
-		const { faux, hub, settle, summary } = await setup({ splitMinMessages: 2 });
-		const n = hub.createNode({ kind: "general", title: "Misc" });
-		const topics = [
-			{ title: "Garden shed", summary: "Building a garden shed. Next: buy wood." },
-			{ title: "Tax return", summary: "Tax return 2026. Next: collect receipts." },
-		];
-		faux.setResponses([fauxAssistantMessage("ok"), summary("Shed and taxes.", { topics })]);
-		await hub.runtime!.prompt(n.id, "shed and taxes");
-		await settle();
-		const [split] = hub.graph.lifecycleEvents({ nodeId: n.id });
-		expect(hub.lifecycle.describe(split!)).toBe("misc split into garden-shed, tax-return");
-		const kids = hub.graph.children(n.id);
-		expect(kids.map((k) => [k.title, k.summary_l0, k.cwd])).toEqual([
-			["Garden shed", "Building a garden shed.", n.cwd],
-			["Tax return", "Tax return 2026.", n.cwd],
-		]);
-		expect(hub.nodeContext(kids[0]!)).toContain('split off from "Misc"');
-		expect(hub.lifecycle.canSplit(hub.graph.requireNode(n.id))).toBe(false);
-
-		hub.lifecycle.undo(split!.id);
-		expect(hub.graph.children(n.id).map((k) => [k.status, k.merged_into])).toEqual([["archived", n.id], ["archived", n.id]]);
-		// Not proposed again for the same session.
-		expect(hub.lifecycle.canSplit(hub.graph.requireNode(n.id))).toBe(false);
-		await hub.dispose();
-	});
-
 	it("compacts an oversized session into a fresh one with a brief; the old one stays readable and unchanged", async () => {
 		const { l, faux, hub, settle, summary } = await setup({ compactTokens: 1 });
 		const n = hub.createNode({ kind: "general", title: "Long" });
@@ -214,15 +147,17 @@ describe("automatic session management", () => {
 	});
 
 	it("does nothing structural with auto off, and never touches the focused node", async () => {
-		const { hub } = await setup({ auto: false });
-		hub.createNode({ kind: "general", title: "Quiet" });
-		expect(await hub.lifecycle.sweep(Date.now() + 200 * DAY)).toEqual([]);
+		const { l, hub } = await setup({ auto: false });
+		const repo = join(l.work, "repo");
+		mkdirSync(repo, { recursive: true });
+		hub.createNode({ kind: "coding", title: "Repo", cwd: repo });
+		const focused = hub.graph.createNode({ kind: "coding", title: "Repo again", cwd: repo });
+		expect(await hub.lifecycle.sweep()).toEqual([]);
 		writeFileSync(join(process.env.PI_HUB_DIR!, "lifecycle.json"), "{}");
-		const focused = hub.createNode({ kind: "general", title: "Focused" });
 		hub.lifecycle.protect = () => [focused.id];
-		const events = await hub.lifecycle.sweep(Date.now() + 20 * DAY);
-		expect(events.some((e) => e.node_id === focused.id)).toBe(false);
-		expect(events.length).toBe(1);
+		expect(await hub.lifecycle.sweep()).toEqual([]);
+		hub.lifecycle.protect = () => [];
+		expect((await hub.lifecycle.sweep()).map((e) => e.action)).toEqual(["merge"]);
 		await hub.dispose();
 	});
 });

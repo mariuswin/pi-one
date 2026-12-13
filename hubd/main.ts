@@ -113,7 +113,7 @@ async function main(): Promise<void> {
 	};
 	process.on("SIGINT", () => void shutdown());
 	process.on("SIGTERM", () => void shutdown());
-	// The Tauri shell closes our stdin when it exits.
+	// A parent that wants hubd to end with it closes our stdin when it exits.
 	if (process.argv.includes("--exit-with-stdin")) {
 		process.stdin.resume();
 		process.stdin.on("end", () => void shutdown());

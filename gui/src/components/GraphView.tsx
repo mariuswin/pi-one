@@ -33,7 +33,7 @@ export function GraphView({ graph, onOpen, visible: shown }: { graph: Graph; onO
 		const ids = new Set(visible.map((n) => n.id));
 		const out: ElementDefinition[] = visible.map((n) => ({
 			data: { id: n.id, label: n.slug, kind: n.kind, size: 18 + Math.min(30, Math.log10(1 + n.tokens) * 6) },
-			classes: [n.status, n.private ? "private" : "", n.vault ? "vault" : ""].filter(Boolean).join(" "),
+			classes: [n.status, n.private ? "private" : ""].filter(Boolean).join(" "),
 		}));
 		for (const n of visible) if (n.parent && ids.has(n.parent)) out.push({ data: { id: `p-${n.id}`, source: n.parent, target: n.id }, classes: "tree" });
 		for (const e of graph.edges) if (ids.has(e.from_id) && ids.has(e.to_id)) out.push({ data: { id: `e-${e.from_id}-${e.to_id}-${e.type}`, source: e.from_id, target: e.to_id }, classes: `rel ${e.type}` });
@@ -66,7 +66,6 @@ export function GraphView({ graph, onOpen, visible: shown }: { graph: Graph; onO
 				{ selector: "node.private", style: { "border-width": 2, "border-color": "#e5a050", "border-style": "dashed" } },
 				{ selector: "node.dormant", style: { opacity: 0.45 } },
 				{ selector: "node.archived", style: { opacity: 0.25 } },
-				{ selector: "node.vault", style: { shape: "round-rectangle" } },
 				// Claude Code works in the node: a ring that breathes (two ring widths, eased by a style transition).
 				{
 					selector: "node.busy",

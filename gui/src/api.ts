@@ -13,25 +13,15 @@ export interface GraphNode {
 	tokens: number;
 	lastActive: string | null;
 	mergedInto: string | null;
-	vault: boolean;
 	piSessions: number;
 	claudeSessions: number;
-	/** Folder whose Markdown files the GUI lists (vault, else own folder); null for none. */
+	/** Folder whose Markdown files the GUI lists (its own folder); null for none. */
 	filesRoot: string | null;
-}
-
-export interface VaultInfo {
-	slug: string;
-	path: string;
-	kind: string;
-	isDefault: boolean;
-	private: boolean;
 }
 
 export interface Graph {
 	nodes: GraphNode[];
 	edges: { from_id: string; to_id: string; type: string }[];
-	vaults: VaultInfo[];
 }
 
 export interface TranscriptLine {

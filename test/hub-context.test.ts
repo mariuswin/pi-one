@@ -21,7 +21,7 @@ describe("hub map", () => {
 		const old = g.createNode({ kind: "general", title: "Old" });
 		g.archive(old.id);
 		expect(renderTree(g, { focusId: app.id })).toEqual(["- work [area]: Work", "  ▶ app [coding]: App — Refactoring auth."]);
-		const map = buildHubMap({ graph: g, focus: app, ready: [{ id: "hub-1", title: "Ship", owner: "app" }], vaults: [] });
+		const map = buildHubMap({ graph: g, focus: app, ready: [{ id: "hub-1", title: "Ship", owner: "app" }] });
 		expect(map).toContain("app (coding)");
 		expect(map).toContain("- hub-1 Ship @app");
 		expect(map).not.toContain("Old");

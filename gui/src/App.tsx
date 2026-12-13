@@ -15,7 +15,7 @@ type Tab = { id: string; kind: "hub" } | { id: string; kind: "graph" } | { id: s
 const HUB: Tab = { id: "hub", kind: "hub" };
 
 export function App() {
-	const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [], vaults: [] });
+	const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [] });
 	const [tabs, setTabs] = useState<Tab[]>([HUB]);
 	const [active, setActive] = useState("hub");
 	const [dirty, setDirty] = useState<Set<string>>(new Set());

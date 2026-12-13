@@ -137,14 +137,12 @@ export function writeGuiSettings(patch: unknown): GuiSettings {
 	return next;
 }
 
-/** The folder whose Markdown files the GUI lists for a node: its vault, else its own folder (not the whole home). */
-export function filesRootOf(graph: GraphStore, n: NodeRow): string | null {
-	return graph.vaultForNode(n.id)?.path ?? (n.cwd && !tooBroad(n.cwd) ? n.cwd : null);
+/** The folder whose Markdown files the GUI lists for a node: its own folder (not the whole home). */
+export function filesRootOf(_graph: GraphStore, n: NodeRow): string | null {
+	return n.cwd && !tooBroad(n.cwd) ? n.cwd : null;
 }
 
 export function graphJson(graph: GraphStore) {
-	const vaultRows = graph.listVaults();
-	const vaults = new Set(vaultRows.map((v) => v.node_id));
 	const sources = graph.sessionSources();
 	const nodes = graph.listNodes().map((n) => ({
 		id: n.id,
@@ -159,18 +157,12 @@ export function graphJson(graph: GraphStore) {
 		tokens: n.tokens,
 		lastActive: n.last_active,
 		mergedInto: n.merged_into,
-		vault: vaults.has(n.id),
 		piSessions: sources.filter((s) => s.node_id === n.id && s.tool === "pi").length + (n.session_file ? 1 : 0),
 		claudeSessions: sources.filter((s) => s.node_id === n.id && s.tool === "claude").length,
 		filesRoot: n.status === "archived" ? null : filesRootOf(graph, n),
 	}));
 	const edges = graph.db.prepare("SELECT from_id, to_id, type FROM edge").all() as { from_id: string; to_id: string; type: string }[];
-	// Registered notes vaults (/vault scan in pi registers them; the GUI only lists them).
-	const slugOf = new Map(graph.listNodes().map((n) => [n.id, n]));
-	const vaultList = vaultRows
-		.filter((v) => slugOf.get(v.node_id)?.status !== "archived")
-		.map((v) => ({ slug: slugOf.get(v.node_id)?.slug ?? v.node_id, path: v.path, kind: v.kind, isDefault: v.is_default === 1, private: graph.isPrivate(v.node_id) }));
-	return { nodes, edges, vaults: vaultList };
+	return { nodes, edges };
 }
 
 function nodeJson(graph: GraphStore, slug: string) {

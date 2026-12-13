@@ -19,8 +19,6 @@ import type {
 	NodeRow,
 	NodeStatus,
 	NodeUpdate,
-	VaultKind,
-	VaultRow,
 	Visibility,
 } from "./types.ts";
 
@@ -392,72 +390,6 @@ export class GraphStore {
 		return this.listItems().filter(
 			(i) => i.node_id === nodeId || i.visibility === "global" || (i.visibility === "parent" && childIds.includes(i.node_id)),
 		);
-	}
-
-	// ---------------------------------------------------------------- rule packs
-
-	pinRules(nodeId: string, pack: string, version: string): void {
-		this.requireNode(nodeId);
-		this.db
-			.prepare("INSERT INTO node_rules (node_id, pack, version) VALUES (?, ?, ?) ON CONFLICT (node_id, pack) DO UPDATE SET version = excluded.version")
-			.run(nodeId, pack, version);
-	}
-
-	unpinRules(nodeId: string, pack: string): void {
-		this.db.prepare("DELETE FROM node_rules WHERE node_id = ? AND pack = ?").run(nodeId, pack);
-	}
-
-	/** Packs effective for a node: pins on the node win over pins on ancestors. */
-	effectiveRules(nodeId: string): { pack: string; version: string; from: string }[] {
-		const out = new Map<string, { pack: string; version: string; from: string }>();
-		for (const n of this.path(nodeId).reverse()) {
-			const rows = this.db.prepare("SELECT pack, version FROM node_rules WHERE node_id = ?").all(n.id) as {
-				pack: string;
-				version: string;
-			}[];
-			for (const r of rows) if (!out.has(r.pack)) out.set(r.pack, { ...r, from: n.slug });
-		}
-		return [...out.values()];
-	}
-
-	// ---------------------------------------------------------------- vaults
-
-	addVault(nodeId: string, path: string, kind: VaultKind): VaultRow {
-		const abs = resolve(path);
-		const node = this.requireNode(nodeId);
-		if (node.kind !== "notes") throw new GraphError("vault-notes-node", "A vault must belong to a notes node.");
-		if (this.db.prepare("SELECT 1 FROM vault WHERE path = ?").get(abs)) {
-			throw new GraphError("vault-unique", `Vault ${abs} is already registered.`);
-		}
-		const isFirst = !this.db.prepare("SELECT 1 FROM vault").get();
-		const row = { id: newId("v"), node_id: nodeId, path: abs, kind, is_default: isFirst ? 1 : 0, detected_at: now() };
-		this.db
-			.prepare("INSERT INTO vault (id, node_id, path, kind, is_default, detected_at) VALUES (:id, :node_id, :path, :kind, :is_default, :detected_at)")
-			.run(row);
-		return this.db.prepare("SELECT * FROM vault WHERE id = ?").get(row.id) as unknown as VaultRow;
-	}
-
-	listVaults(): VaultRow[] {
-		return this.db.prepare("SELECT * FROM vault ORDER BY detected_at").all() as unknown as VaultRow[];
-	}
-
-	vaultForNode(nodeId: string): VaultRow | undefined {
-		return this.db.prepare("SELECT * FROM vault WHERE node_id = ?").get(nodeId) as VaultRow | undefined;
-	}
-
-	defaultVault(): VaultRow | undefined {
-		return this.db.prepare("SELECT * FROM vault WHERE is_default = 1").get() as VaultRow | undefined;
-	}
-
-	setDefaultVault(id: string): void {
-		this.tx(() => {
-			this.db.prepare("UPDATE vault SET is_default = 0").run();
-			this.db.prepare("UPDATE vault SET is_default = 1 WHERE id = ?").run(id);
-		});
-	}
-
-	markVaultStructured(id: string): void {
-		this.db.prepare("UPDATE vault SET structured_at = ? WHERE id = ?").run(now(), id);
 	}
 
 	// ---------------------------------------------------------------- privacy

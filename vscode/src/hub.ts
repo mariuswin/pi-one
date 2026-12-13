@@ -86,9 +86,8 @@ export interface StartCommand {
  * 1. the `piOne.hubStartCommand` setting (a shell command line, or an argv array);
  * 2. `pi-one-hubd` on PATH (the Nix package's headless hubd);
  * 3. a pi-one checkout (PI_ONE_DIR, or an open workspace folder that is one) with `node` on PATH;
- * 4. `pi-one-gui` on PATH: the desktop window, which starts hubd and keeps it while it is open.
- * hubd started this way keeps running after VS Code closes (only the window variant ties it to
- * its window); a second start finds the running one through its lock and exits.
+ * hubd started this way keeps running after VS Code closes; a second start finds the running one
+ * through its lock and exits.
  */
 export function startCandidates(o: { setting?: unknown; folders?: string[]; env?: NodeJS.ProcessEnv }): StartCommand[] {
 	const env = o.env ?? process.env;
@@ -108,8 +107,6 @@ export function startCandidates(o: { setting?: unknown; folders?: string[]; env?
 			}
 		}
 	}
-	const gui = which("pi-one-gui", env.PATH);
-	if (gui) out.push({ argv: [gui], label: "pi-one-gui (desktop window)" });
 	return out;
 }
 
@@ -167,7 +164,7 @@ export function missingHtml(o: { nonce: string; hubDir: string; error?: string; 
 		: `<h2>pi-one: no hub found</h2>
 ${o.error ? `<p class="err">${esc(o.error)}</p>` : ""}
 ${o.log ? `<p>Output of the start attempt: <code>${esc(o.log)}</code></p>` : ""}
-<p>Set <code>piOne.hubStartCommand</code> to the command that starts hubd, or start it yourself: the desktop app (<code>pi-one-gui</code>), or <code>npm run hubd</code> in the pi-one folder. The chat finds a running hubd through <code>${esc(join(o.hubDir, "hubd.json"))}</code> on its own.</p>
+<p>Set <code>piOne.hubStartCommand</code> to the command that starts hubd, or start it yourself: <code>pi-one-hubd</code>, or <code>npm run hubd</code> in the pi-one folder. The chat finds a running hubd through <code>${esc(join(o.hubDir, "hubd.json"))}</code> on its own.</p>
 <p><button id="retry">Retry</button></p>`;
 	return `<!doctype html>
 <html lang="en">

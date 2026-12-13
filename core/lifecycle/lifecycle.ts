@@ -4,17 +4,16 @@
  *
  * - summaries: refreshed after every node turn that is not part of an ongoing focus (node_send,
  *   delegations), and when the user leaves a focused node;
- * - split: a session that mixes clearly separate projects gets one child node per project;
  * - compact: a session that grew past a size limit is rotated: a handover brief starts a fresh
  *   session, the old one stays readable through past_sessions;
- * - dormant / archive: nodes without activity get these statuses;
- * - merge: two nodes for the same folder, or topic nodes that cover the same work, become one.
+ * - merge: two nodes for the same folder become one.
+ *
+ * Archiving and restoring are commands (/archive, /restore); nothing is archived automatically.
  *
  * Invariants: session files are never written, moved or deleted here (only graph rows change);
  * private and non-private nodes are never merged and private content goes only to the `private`
  * model class; every action is recorded in lifecycle_event with what is needed to undo it.
  */
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { GraphStore } from "../graph/store.ts";
@@ -24,26 +23,17 @@ import { readPiSession } from "../import/sessions.ts";
 import { describeRepair, isRepair, undoRepair } from "./repair.ts";
 import { logEvent } from "../log.ts";
 import { hubDir } from "../paths.ts";
-import { tooBroad, within } from "../policy/access.ts";
-import { type Topic, writeBrief } from "../runtime/summaries.ts";
-import { BdMissingError } from "../tasks/bd.ts";
+import { tooBroad } from "../policy/access.ts";
+import { writeBrief } from "../runtime/summaries.ts";
 
 export interface LifecycleConfig {
-	/** false: only summaries are refreshed; nothing is split, compacted, merged or archived. */
+	/** false: only summaries are refreshed; nothing is compacted or merged. */
 	auto: boolean;
-	dormantDays: number;
-	archiveDays: number;
 	/** Rotate a node session when its context reaches this many tokens … */
 	compactTokens: number;
 	/** … or this share (percent) of the model's context window. */
 	compactPercent: number;
-	split: boolean;
-	/** A session must have at least this many messages before a split is considered. */
-	splitMinMessages: number;
 	merge: boolean;
-	/** Ask a model which topic nodes cover the same work (at most every `semanticMergeHours`). */
-	semanticMerge: boolean;
-	semanticMergeHours: number;
 	sweepMinutes: number;
 	/** The sweep leaves nodes alone that were active in the last `idleMinutes`. */
 	idleMinutes: number;
@@ -51,15 +41,9 @@ export interface LifecycleConfig {
 
 export const DEFAULT_LIFECYCLE: LifecycleConfig = {
 	auto: true,
-	dormantDays: 14,
-	archiveDays: 90,
 	compactTokens: 100_000,
 	compactPercent: 60,
-	split: true,
-	splitMinMessages: 30,
 	merge: true,
-	semanticMerge: true,
-	semanticMergeHours: 24,
 	sweepMinutes: 30,
 	idleMinutes: 10,
 };
@@ -80,10 +64,6 @@ export function loadLifecycleConfig(path = lifecyclePath()): LifecycleConfig {
 		return { ...DEFAULT_LIFECYCLE };
 	}
 }
-
-const DAY = 86_400_000;
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-const firstSentence = (s: string) => clip((/^.*?[.!?](\s|$)/.exec(s)?.[0] ?? s).trim(), 160);
 
 /** How a session file became a readable source of a node, so that undo can restore the row. */
 interface RetiredSession {
@@ -177,18 +157,13 @@ export class Lifecycle {
 		setTimeout(() => void this.enqueue(`maintain ${node.slug}`, () => this.maintainNode(node.id)), 0);
 	}
 
-	/** Refreshes a stale summary (and looks for separate projects), then compacts an oversized session. */
+	/** Refreshes a stale summary, then compacts an oversized session. */
 	async maintainNode(id: string, opts: { report?: boolean } = {}): Promise<LifecycleEventRow[]> {
 		const out: LifecycleEventRow[] = [];
 		let node = this.graph.getNode(id);
 		if (!node || node.status === "archived" || !this.hub.runtime) return out;
 		const cfg = this.config();
-		if (this.isStale(node)) {
-			const askTopics = cfg.auto && cfg.split && this.canSplit(node) ? cfg.splitMinMessages : undefined;
-			const r = await this.hub.summarizeDetailed(id, { topicsMinMessages: askTopics });
-			node = r.node;
-			if (r.topics && askTopics !== undefined && this.canSplit(node)) out.push(this.split(node, r.topics, "the session mixes separate projects"));
-		}
+		if (this.isStale(node)) node = await this.hub.summarize(id);
 		if (cfg.auto && this.needsCompaction(node, cfg) && !this.isProtected(id)) {
 			const e = await this.compact(node);
 			if (e) out.push(e);
@@ -202,19 +177,7 @@ export class Lifecycle {
 		const cfg = this.config();
 		const out: LifecycleEventRow[] = [];
 		const live = () => this.graph.listNodes({ status: ["active", "dormant"] });
-		if (cfg.auto) {
-			for (const n of live()) {
-				if (this.isProtected(n.id)) continue;
-				const age = now - this.lastSeen(n);
-				if (n.status === "active" && age > cfg.dormantDays * DAY) {
-					out.push(this.setStatus(n, "dormant", `no activity for ${Math.floor(age / DAY)} days`));
-				} else if (n.status === "dormant" && age > cfg.archiveDays * DAY && (await this.canArchive(n))) {
-					out.push(this.setStatus(n, "archived", `no activity for ${Math.floor(age / DAY)} days`));
-				}
-			}
-			if (cfg.merge) out.push(...this.mergeDuplicates());
-			if (cfg.merge && cfg.semanticMerge) out.push(...(await this.semanticMerge(cfg, now)));
-		}
+		if (cfg.auto && cfg.merge) out.push(...this.mergeDuplicates());
 		// Summaries of idle nodes (e.g. after a crash) and oversized sessions.
 		for (const n of live()) {
 			if (this.isProtected(n.id) || (n.last_active && now - Date.parse(n.last_active) < cfg.idleMinutes * 60_000)) continue;
@@ -239,16 +202,6 @@ export class Lifecycle {
 		return this.graph.addLifecycleEvent({ action, nodeId: n.id, reason, undo: { from: n.status }, auto });
 	}
 
-	private async canArchive(n: NodeRow): Promise<boolean> {
-		if (this.graph.vaultForNode(n.id)) return false;
-		if (this.graph.children(n.id).some((c) => c.status !== "archived")) return false;
-		try {
-			return (await (await this.hub.tasks()).list({ owner: n.slug })).length === 0;
-		} catch (e) {
-			return e instanceof BdMissingError;
-		}
-	}
-
 	/** Brings an archived or dormant node back, undoing the action that put it there when possible. */
 	restore(n: NodeRow): string {
 		if (n.status === "active") return `${n.slug} is active.`;
@@ -258,35 +211,6 @@ export class Lifecycle {
 		this.graph.updateNode(n.id, { lastActive: new Date().toISOString() });
 		this.report([e]);
 		return `Restored ${n.slug}.`;
-	}
-
-	// ------------------------------------------------------------------ split
-
-	canSplit(n: NodeRow): boolean {
-		if (n.kind === "notes" || this.graph.vaultForNode(n.id) || n.merged_into || !n.session_file) return false;
-		// One split per session: a split that was undone is not proposed again for the same session.
-		return !this.graph
-			.lifecycleEvents({ nodeId: n.id, includeUndone: true, limit: 200 })
-			.some((e) => e.action === "split" && e.node_id === n.id && (JSON.parse(e.undo) as SplitUndo).sessionFile === n.session_file);
-	}
-
-	/** One child node per separate project. The parent keeps its session; children start with a brief. */
-	split(n: NodeRow, topics: Topic[], reason: string, auto = true): LifecycleEventRow {
-		const now = new Date().toISOString();
-		// Not in one transaction: createNode runs its own.
-		const children = topics.map((t) => {
-			const c = this.hub.createNode({ kind: n.kind, title: t.title, parentId: n.id, cwd: n.cwd });
-			this.graph.updateNode(c.id, {
-				brief: `This node was split off from "${n.title}" (${n.slug}) on ${now.slice(0, 10)}, whose session covered several projects. Your project:\n${t.summary}`,
-				summaryL0: firstSentence(t.summary),
-				summaryL1: t.summary,
-				summaryAt: now,
-			});
-			return c.id;
-		});
-		const undo: SplitUndo = { children, sessionFile: n.session_file };
-		const titles = topics.map((t) => t.title).join(", ");
-		return this.graph.addLifecycleEvent({ action: "split", nodeId: n.id, reason: `${reason}: ${titles}`, undo, auto });
 	}
 
 	// ------------------------------------------------------------------ compact
@@ -325,12 +249,12 @@ export class Lifecycle {
 
 	// ------------------------------------------------------------------ merge
 
-	/** Nodes of the same folder (not counting split children, which share their parent's folder). */
+	/** Nodes of the same folder (not counting children that share their parent's folder). */
 	mergeDuplicates(): LifecycleEventRow[] {
 		const out: LifecycleEventRow[] = [];
 		const byCwd = new Map<string, NodeRow[]>();
 		for (const n of this.graph.listNodes({ status: ["active", "dormant"] })) {
-			if (!n.cwd || n.kind === "notes" || this.graph.vaultForNode(n.id)) continue;
+			if (!n.cwd || n.kind === "notes") continue;
 			const p = n.parent_id ? this.graph.getNode(n.parent_id) : undefined;
 			if (p && p.cwd === n.cwd) continue;
 			byCwd.set(n.cwd, [...(byCwd.get(n.cwd) ?? []), n]);
@@ -349,58 +273,6 @@ export class Lifecycle {
 		return out;
 	}
 
-	/** Asks a model (per privacy class) which topic nodes cover the same work. */
-	async semanticMerge(cfg: LifecycleConfig, now = Date.now()): Promise<LifecycleEventRow[]> {
-		const last = this.graph.getMeta("semantic_merge_at");
-		if (last && now - Date.parse(last) < cfg.semanticMergeHours * 3_600_000) return [];
-		const ws = join(hubDir(), "nodes");
-		const topicNodes = this.graph.listNodes({ status: ["active", "dormant"] }).filter((n) => {
-			if (n.kind === "notes" || !n.summary_l0 || !n.cwd || !within(n.cwd, ws)) return false;
-			const p = n.parent_id ? this.graph.getNode(n.parent_id) : undefined;
-			return !(p && p.cwd === n.cwd);
-		});
-		const out: LifecycleEventRow[] = [];
-		for (const priv of [false, true]) {
-			const group = topicNodes.filter((n) => this.graph.isPrivate(n.id) === priv);
-			if (group.length < 2) continue;
-			const sig = createHash("sha1").update(group.map((n) => `${n.slug}:${n.summary_l0}`).join("\n")).digest("hex");
-			const key = `semantic_merge_sig_${priv ? "private" : "normal"}`;
-			if (this.graph.getMeta(key) === sig) continue;
-			const pairs = await this.askSameWork(group, priv ? "private" : "cheap");
-			this.graph.setMeta(key, sig);
-			for (const [a, b] of pairs.slice(0, 3)) {
-				const na = this.graph.getBySlug(a);
-				const nb = this.graph.getBySlug(b);
-				if (!na || !nb || !group.some((g) => g.id === na.id) || !group.some((g) => g.id === nb.id)) continue;
-				const winner = this.best([na, nb]);
-				const loser = winner.id === na.id ? nb : na;
-				const cur = [this.graph.getNode(loser.id)!, this.graph.getNode(winner.id)!];
-				if (cur.some((c) => c.status === "archived") || !this.mergeable(cur[0]!, cur[1]!)) continue;
-				out.push(this.merge(cur[0]!, cur[1]!, "same work (model check)"));
-			}
-		}
-		this.graph.setMeta("semantic_merge_at", new Date(now).toISOString());
-		return out;
-	}
-
-	private async askSameWork(nodes: NodeRow[], cls: "cheap" | "private"): Promise<[string, string][]> {
-		const { model } = await this.hub.resolveModel(cls);
-		if (!model) return [];
-		const list = nodes.map((n) => `- ${n.slug}: ${n.title} — ${n.summary_l0}`).join("\n");
-		const res = await (await this.hub.modelRuntime()).completeSimple(model, {
-			systemPrompt:
-				'You maintain an index of work sessions. Find pairs of sessions that are about the same piece of work, so that one session would serve both. Different projects that only share a theme are NOT the same work. Reply with JSON only: {"same": [["slug-a", "slug-b"]]}; an empty list when there are none.',
-			messages: [{ role: "user", content: list, timestamp: Date.now() }],
-		});
-		const text = res.content.map((c) => (c.type === "text" ? c.text : "")).join("");
-		try {
-			const j = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? "{}") as { same?: unknown };
-			return Array.isArray(j.same) ? j.same.filter((p): p is [string, string] => Array.isArray(p) && p.length === 2 && p.every((x) => typeof x === "string") && p[0] !== p[1]) : [];
-		} catch {
-			return [];
-		}
-	}
-
 	/** The node that survives a merge: has a session, was active last, is older. */
 	private best(nodes: NodeRow[]): NodeRow {
 		return [...nodes].sort(
@@ -410,7 +282,7 @@ export class Lifecycle {
 
 	mergeable(loser: NodeRow, winner: NodeRow): boolean {
 		if (loser.id === winner.id || loser.status === "archived" || winner.status === "archived") return false;
-		if (this.isProtected(loser.id) || this.graph.vaultForNode(loser.id) || this.graph.vaultForNode(winner.id)) return false;
+		if (this.isProtected(loser.id)) return false;
 		if (this.graph.isPrivate(loser.id) !== this.graph.isPrivate(winner.id)) return false;
 		if (this.graph.ancestors(loser.id).some((a) => a.id === winner.id) || this.graph.ancestors(winner.id).some((a) => a.id === loser.id)) return false;
 		// A merge the user undid is not done again.

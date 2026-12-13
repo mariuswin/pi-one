@@ -153,7 +153,7 @@ export async function pickPrivateFolders(ctx: ExtensionContext): Promise<boolean
 		const items = [...new Set([...dirs, ...selected])].filter((p) => existsSync(p)).sort();
 		const label = (p: string) => `${selected.has(p) ? "[x]" : "[ ]"} ${short(p)}`;
 		const choice = await ctx.ui.select(
-			"Which folders are private? Private folders stay on your private model and are hidden from all other nodes. Hidden files, keys and notes vaults are always protected.",
+			"Which folders are private? Private folders stay on your private model and are hidden from all other nodes. Hidden files and keys are always protected.",
 			[DONE, ...items.map(label), ADD],
 		);
 		if (choice === undefined) return false;

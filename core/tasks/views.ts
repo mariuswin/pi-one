@@ -3,7 +3,6 @@ import { existsSync, type FSWatcher, mkdirSync, readFileSync, renameSync, watch,
 import { basename, dirname, join } from "node:path";
 import type { GraphStore } from "../graph/store.ts";
 import { logEvent } from "../log.ts";
-import { TASKS_FOLDER } from "../notes/vaults.ts";
 import { hubPaths } from "../paths.ts";
 import { describe, diffView, type MdChange, parseTasks, renderTasks, type SnapshotTask } from "./markdown.ts";
 import { TaskRuleError, type TaskService } from "./service.ts";
@@ -18,15 +17,13 @@ interface Snapshot {
 
 /** Where the task view of a node and its snapshot live (both named by slug). */
 export function viewFiles(graph: GraphStore, slug: string): { view: string; snapshot: string } {
-	const v = graph.defaultVault();
-	return { view: join(v ? join(v.path, TASKS_FOLDER) : hubPaths.views(), `${slug}.md`), snapshot: join(hubPaths.snapshots(), `${slug}.json`) };
+	return { view: join(hubPaths.views(), `${slug}.md`), snapshot: join(hubPaths.snapshots(), `${slug}.json`) };
 }
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 /**
- * Generated Markdown task lists, one file per node: <default vault>/Tasks/<slug>.md, or
- * ~/.pi/hub/views/<slug>.md without a vault. A watcher applies unambiguous edits back to Beads.
+ * Generated Markdown task lists, one file per node: ~/.pi/hub/views/<slug>.md. A watcher applies unambiguous edits back to Beads.
  */
 export class TaskViews {
 	private watchers = new Map<string, FSWatcher>();

@@ -344,7 +344,7 @@ describe("hub context with Claude Code results", () => {
 
 	it("tells the hub how delegation works and lists active jobs", async () => {
 		const { hub } = await setup();
-		const map = buildHubMap({ graph: hub.graph, ready: [], vaults: [], jobs: ["cc-1 · repo · running · session new · A"] });
+		const map = buildHubMap({ graph: hub.graph, ready: [], jobs: ["cc-1 · repo · running · session new · A"] });
 		expect(map).toContain("claude_code returns at once");
 		expect(map).toContain("## Claude Code jobs\n- cc-1 · repo · running");
 		await hub.dispose();
