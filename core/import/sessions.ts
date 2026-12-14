@@ -113,18 +113,28 @@ export function readPiSession(path: string): { info: FoundSession; lines: Transc
 	};
 }
 
-export function scanPiSessions(dir = piSessionsDir()): FoundSession[] {
+/** `since`: only files written after this time (ms), so a discovery pass reads just what changed. */
+export function scanPiSessions(dir = piSessionsDir(), since = 0): FoundSession[] {
 	if (!existsSync(dir)) return [];
 	const out: FoundSession[] = [];
 	for (const sub of readdirSync(dir)) {
 		const d = join(dir, sub);
 		if (!statSync(d).isDirectory()) continue;
-		for (const f of readdirSync(d)) if (f.endsWith(".jsonl")) {
+		for (const f of readdirSync(d)) if (f.endsWith(".jsonl") && changedSince(join(d, f), since)) {
 			const s = readPiSession(join(d, f));
 			if (s) out.push(s.info);
 		}
 	}
 	return out;
+}
+
+function changedSince(path: string, since: number): boolean {
+	if (!since) return true;
+	try {
+		return statSync(path).mtimeMs > since;
+	} catch {
+		return false;
+	}
 }
 
 // ------------------------------------------------------------------ Claude Code
@@ -176,13 +186,13 @@ export function readClaudeSession(path: string): { info: FoundSession; lines: Tr
 }
 
 /** Main sessions only: subagent transcripts live in subfolders and are left out. */
-export function scanClaudeSessions(dir = claudeProjectsDir()): FoundSession[] {
+export function scanClaudeSessions(dir = claudeProjectsDir(), since = 0): FoundSession[] {
 	if (!existsSync(dir)) return [];
 	const out: FoundSession[] = [];
 	for (const sub of readdirSync(dir)) {
 		const d = join(dir, sub);
 		if (!statSync(d).isDirectory()) continue;
-		for (const f of readdirSync(d)) if (f.endsWith(".jsonl")) {
+		for (const f of readdirSync(d)) if (f.endsWith(".jsonl") && changedSince(join(d, f), since)) {
 			const s = readClaudeSession(join(d, f));
 			if (s) out.push(s.info);
 		}

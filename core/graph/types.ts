@@ -102,6 +102,8 @@ export interface SessionSourceRow {
 	messages: number;
 	adopted: number;
 	imported_at: string;
+	/** When the session was merged into the node's one session (lifecycle mergeSessions); null = open. */
+	folded_at?: string | null;
 }
 
 export interface EdgeRow {

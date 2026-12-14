@@ -34,7 +34,13 @@ context and tools; the hub keeps a one-line summary of each of them.
 - **Keeps summaries current and sessions small.** After node turns the hub did not watch, a cheap
   model rewrites the node's summary in the background. When a node's context passes a size limit
   (100k tokens or 60 % of the window), the node gets a fresh session that starts with a handover
-  brief; the old one stays readable. Two nodes of the same folder are merged.
+  brief; the old one stays readable. Two nodes of the same folder are merged, and a node's
+  several sessions (its pi session and the Claude Code sessions in its folder) are merged into
+  one pi session with a briefing once they have all been quiet for 12 hours (or now, with
+  `/merge-sessions <slug>`).
+- **Notices sessions you start elsewhere.** A pi or Claude Code session opened outside the hub
+  is attached to its folder's node; a new git repository gets a node of its own; anything else is
+  listed for the hub until you `/onboard` it.
 - **Reads and drafts your mail.** Through notmuch, in the hub and in private nodes only: search,
   read one mail, write a draft that opens in Emacs. It never sends anything and never changes the
   mail store; see [docs/architecture.md](docs/architecture.md#mail).

@@ -455,6 +455,17 @@ export class GraphStore {
 	}
 
 	/** Removes only the index row (used by undo); the session file itself is never touched. */
+	/** Marks sources as merged into the node's session (at = ISO time), or open again (null). */
+	setSessionSourcesFolded(paths: string[], at: string | null): void {
+		const st = this.db.prepare("UPDATE session_source SET folded_at = ? WHERE path = ?");
+		for (const p of paths) st.run(at, p);
+	}
+
+	/** New activity in a known session file (found by the discovery pass). */
+	touchSessionSource(path: string, updatedAt: string | null, messages: number): void {
+		this.db.prepare("UPDATE session_source SET updated_at = ?, messages = ? WHERE path = ?").run(updatedAt, messages, path);
+	}
+
 	removeSessionSource(path: string): void {
 		this.db.prepare("DELETE FROM session_source WHERE path = ?").run(path);
 	}

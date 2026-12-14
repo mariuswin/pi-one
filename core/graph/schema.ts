@@ -195,4 +195,9 @@ export const migrations: string[] = [
 	DROP TABLE IF EXISTS node_rules;
 	DROP TABLE IF EXISTS vault;
 	`,
+	// 8: sessions merged into a node's one session (lifecycle mergeSessions) stay readable, but are
+	// no longer offered to jump into, until they are written to again.
+	`
+	ALTER TABLE session_source ADD COLUMN folded_at TEXT;
+	`,
 ];

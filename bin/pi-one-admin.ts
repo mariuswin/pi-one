@@ -11,6 +11,7 @@
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { checkTaskSpec, taskBody } from "../core/tasks/standard.ts";
+import { openConversations } from "../core/lifecycle/conversations.ts";
 import type { NewTask, Task, TaskOrigin } from "../core/tasks/types.ts";
 import { pathToFileURL } from "node:url";
 import { GraphStore } from "../core/graph/store.ts";
@@ -74,7 +75,7 @@ const USAGE = `pi-one-admin — graph repairs (recorded, undoable)
   show <slug> [--json]                  structural facts of a node (no summaries)
   sessions [--json] [--all]             the sessions you can jump into: each node's own pi session
                                         and its Claude Code sessions, newest first (M-m J in Emacs);
-                                        --all includes archived nodes
+                                        --all includes archived nodes and merged sessions
   task-add <slug> --title T --goal G --done D [--done D …] [--context C] [--parent ID]
            [--blocked-by ID …] [--due YYYY-MM-DD]
                                         add a task in the pi-one task standard (docs/architecture.md#tasks)
@@ -177,32 +178,15 @@ export interface JumpSession {
 	open?: string;
 }
 
-/** The id in a pi session file's header line. */
-function piSessionHeader(path: string): { id?: string; cwd?: string } {
-	try {
-		const first = readFileSync(path, "utf8").split("\n", 1)[0]!;
-		const h = JSON.parse(first) as { type?: string; id?: string; cwd?: string };
-		return h.type === "session" ? { id: h.id, cwd: h.cwd } : {};
-	} catch {
-		return {};
-	}
-}
-
-const mtime = (path: string) => (existsSync(path) ? statSync(path).mtime.toISOString() : null);
-
 export function jumpSessions(g: GraphStore, opts: { all?: boolean } = {}): JumpSession[] {
 	const out: JumpSession[] = [];
 	for (const n of g.listNodes(opts.all ? {} : { status: ["active", "dormant"] })) {
 		if (n.merged_into) continue;
 		const base = { node: n.slug, title: n.title, private: g.isPrivate(n.id) };
-		if (n.session_file && existsSync(n.session_file)) {
-			const h = piSessionHeader(n.session_file);
-			const lock = lockHolder(nodeLockName(n.id));
-			if (h.id) out.push({ ...base, tool: "pi", id: h.id, cwd: h.cwd ?? n.cwd ?? "", path: n.session_file, updated: mtime(n.session_file), ...(lock ? { open: `${lock.owner} pid ${lock.pid}` } : {}) });
-		}
-		for (const src of g.sessionSources(n.id)) {
-			if (src.tool !== "claude" || !src.session_id) continue;
-			out.push({ ...base, tool: "claude", id: src.session_id, cwd: src.cwd, path: src.path, updated: mtime(src.path) ?? src.updated_at });
+		// Sessions merged into the node's one session are left out (--all shows them).
+		for (const c of openConversations(g, n, { includeFolded: opts.all })) {
+			const lock = c.live ? lockHolder(nodeLockName(n.id)) : undefined;
+			out.push({ ...base, tool: c.tool, id: c.id, cwd: c.cwd, path: c.path, updated: c.updated ?? null, ...(lock ? { open: `${lock.owner} pid ${lock.pid}` } : {}) });
 		}
 	}
 	return out.sort((a, b) => (b.updated ?? "").localeCompare(a.updated ?? ""));

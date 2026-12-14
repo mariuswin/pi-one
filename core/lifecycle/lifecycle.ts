@@ -6,11 +6,15 @@
  *   delegations), and when the user leaves a focused node;
  * - compact: a session that grew past a size limit is rotated: a handover brief starts a fresh
  *   session, the old one stays readable through past_sessions;
- * - merge: two nodes for the same folder become one.
+ * - merge: two nodes for the same folder become one;
+ * - merge sessions: a node's open conversations (its pi session and Claude Code sessions) become
+ *   one fresh pi session with a briefing from all of them, once they have been quiet for a while;
+ * - discover: sessions you started outside the hub (pi or Claude Code) are attached to their node.
  *
  * Archiving and restoring are commands (/archive, /restore); nothing is archived automatically.
  *
- * Invariants: session files are never written, moved or deleted here (only graph rows change);
+ * Invariants: existing session files are never written, moved or deleted here (only graph rows
+ * change; merging sessions writes one new pi session file);
  * private and non-private nodes are never merged and private content goes only to the `private`
  * model class; every action is recorded in lifecycle_event with what is needed to undo it.
  */
@@ -19,13 +23,14 @@ import { join } from "node:path";
 import type { GraphStore } from "../graph/store.ts";
 import type { LifecycleEventRow, NodeRow, NodeStatus } from "../graph/types.ts";
 import type { Hub } from "../hub.ts";
-import { readPiSession } from "../import/sessions.ts";
+import { isGitRepo, planImport, readPiSession, scanClaudeSessions, scanPiSessions } from "../import/sessions.ts";
+import { conversationsText, openConversations, seedNodeSession } from "./conversations.ts";
 import { describeRepair, isRepair, undoRepair } from "./repair.ts";
 import { lockHolder, nodeLockName } from "../lock.ts";
 import { logEvent } from "../log.ts";
 import { hubDir } from "../paths.ts";
 import { tooBroad } from "../policy/access.ts";
-import { writeBrief } from "../runtime/summaries.ts";
+import { writeBrief, writeMergeBrief } from "../runtime/summaries.ts";
 
 export interface LifecycleConfig {
 	/** false: only summaries are refreshed; nothing is compacted or merged. */
@@ -35,6 +40,8 @@ export interface LifecycleConfig {
 	/** … or this share (percent) of the model's context window. */
 	compactPercent: number;
 	merge: boolean;
+	/** Merge a node's open conversations into one once all of them were quiet this long (hours). */
+	mergeSessionsHours: number;
 	sweepMinutes: number;
 	/** The sweep leaves nodes alone that were active in the last `idleMinutes`. */
 	idleMinutes: number;
@@ -45,6 +52,7 @@ export const DEFAULT_LIFECYCLE: LifecycleConfig = {
 	compactTokens: 100_000,
 	compactPercent: 60,
 	merge: true,
+	mergeSessionsHours: 12,
 	sweepMinutes: 30,
 	idleMinutes: 10,
 };
@@ -91,11 +99,30 @@ interface SplitUndo {
 }
 
 interface CompactUndo {
-	sessionFile: string;
+	sessionFile: string | null;
 	retired?: RetiredSession;
 	prevBrief: string | null;
 	prevTokens: number;
+	/** mergeSessions: the Claude Code sessions marked as merged in. */
+	folded?: string[];
 }
+
+/** Sessions started outside the hub in folders without a node (they wait for /onboard). */
+export interface Untracked {
+	cwd: string;
+	/** Session files (unique), so a file read twice is counted once. */
+	paths: string[];
+	tools: string[];
+}
+
+export interface DiscoverResult {
+	attached: number;
+	created: NodeRow[];
+	touched: number;
+	untracked: Untracked[];
+}
+
+const MAX_SESSION_MERGES_PER_SWEEP = 3;
 
 export class Lifecycle {
 	/** Node ids that automatic actions must not touch right now (the focused node). Set by the UI. */
@@ -179,7 +206,28 @@ export class Lifecycle {
 		const cfg = this.config();
 		const out: LifecycleEventRow[] = [];
 		const live = () => this.graph.listNodes({ status: ["active", "dormant"] });
+		try {
+			this.discover();
+		} catch (e) {
+			logEvent("lifecycle", { action: "failed", task: "discover", error: (e as Error).message });
+		}
 		if (cfg.auto && cfg.merge) out.push(...this.mergeDuplicates());
+		if (cfg.auto && cfg.merge) {
+			let merges = 0;
+			for (const n of live()) {
+				if (merges >= MAX_SESSION_MERGES_PER_SWEEP) break;
+				if (!this.sessionsToMerge(n, now)) continue;
+				try {
+					const e = await this.mergeSessions(n);
+					if (e) {
+						out.push(e);
+						merges++;
+					}
+				} catch (e) {
+					logEvent("lifecycle", { action: "failed", task: `merge sessions ${n.slug}`, error: (e as Error).message });
+				}
+			}
+		}
 		// Summaries of idle nodes (e.g. after a crash) and oversized sessions.
 		for (const n of live()) {
 			if (this.isProtected(n.id) || (n.last_active && now - Date.parse(n.last_active) < cfg.idleMinutes * 60_000)) continue;
@@ -247,6 +295,122 @@ export class Lifecycle {
 		});
 		rt.dispose(n.id);
 		return e;
+	}
+
+	// ------------------------------------------------------------------ merge sessions
+
+	/** True when the node has two or more open conversations and all of them were quiet long enough. */
+	sessionsToMerge(n: NodeRow, now = Date.now()): boolean {
+		if (this.isProtected(n.id)) return false;
+		const convs = openConversations(this.graph, n);
+		const quiet = this.config().mergeSessionsHours * 3_600_000;
+		return convs.length >= 2 && convs.every((c) => !c.updated || now - Date.parse(c.updated) >= quiet);
+	}
+
+	/**
+	 * Merges the node's open conversations (its pi session and the Claude Code sessions not merged
+	 * yet) into one fresh pi session that starts with a briefing written from all of them. The old
+	 * sessions stay readable (past_sessions) and are no longer offered by M-m J. Undo restores the
+	 * old pi session and offers the Claude Code sessions again; the new session stays readable.
+	 */
+	async mergeSessions(n: NodeRow, auto = true): Promise<LifecycleEventRow | undefined> {
+		if (this.isProtected(n.id)) {
+			if (auto) return undefined;
+			throw new Error(`${n.slug} is in use right now (a hub turn, a job, or its own open session).`);
+		}
+		const convs = openConversations(this.graph, n);
+		if (convs.length < (auto ? 2 : 1) || (convs.length === 1 && convs[0]!.live)) {
+			if (auto) return undefined;
+			throw new Error(`${n.slug} has ${convs.length ? "only its own pi session" : "no conversations"}; nothing to merge.`);
+		}
+		// Claude Code has no lock: a session written in the last minutes may be open right now.
+		const busy = convs.find((c) => c.updated && Date.now() - Date.parse(c.updated) < this.config().idleMinutes * 60_000);
+		if (busy) {
+			if (auto) return undefined;
+			throw new Error(`The ${busy.tool === "pi" ? "pi" : "Claude Code"} session ${busy.id.slice(0, 8)} was written in the last ${this.config().idleMinutes} minutes; it may be open. Close it, then try again.`);
+		}
+		const cls = this.graph.isPrivate(n.id) ? "private" : "cheap";
+		const { model, fallback } = await this.hub.resolveModel(cls);
+		if (!model) throw new Error(`No model for class "${cls}"${fallback ? ` (${fallback})` : ""}.`);
+		const earlier = n.brief ? `<earlier_briefing>\n${n.brief}\n</earlier_briefing>\n\n` : "";
+		const brief = await writeMergeBrief(await this.hub.modelRuntime(), model, n, earlier + conversationsText(convs));
+		if (!brief) return undefined;
+		// Something written meanwhile is not in the briefing: try again later.
+		const cur = this.graph.getNode(n.id);
+		const again = cur ? openConversations(this.graph, cur) : [];
+		const same = again.length === convs.length && again.every((c, i) => c.path === convs[i]!.path && c.updated === convs[i]!.updated);
+		if (!cur || !same || cur.session_file !== n.session_file || this.isProtected(n.id)) {
+			if (auto) return undefined;
+			throw new Error(`${n.slug} changed while the briefing was written; try again.`);
+		}
+		const file = seedNodeSession(cur, brief, convs, this.hub.opts.sessionDir);
+		const folded = convs.filter((c) => !c.live).map((c) => c.path);
+		const old = cur.session_file;
+		const e = this.graph.tx(() => {
+			const retired = old ? this.retire(old, cur, cur.id, `until ${new Date().toISOString().slice(0, 10)}`) : undefined;
+			this.graph.setSessionSourcesFolded(folded, new Date().toISOString());
+			this.graph.updateNode(cur.id, { sessionFile: file, brief: null, summaryL2: brief, tokens: 0 });
+			const undo: CompactUndo = { sessionFile: old, retired, prevBrief: cur.brief, prevTokens: cur.tokens, folded };
+			const what = `${convs.length} conversation${convs.length === 1 ? "" : "s"} (${convs.filter((c) => c.tool === "pi").length} pi, ${folded.length} Claude Code)`;
+			return this.graph.addLifecycleEvent({ action: "compact", nodeId: cur.id, reason: `merged ${what} into one session`, undo, auto });
+		});
+		this.hub.runtime?.dispose(n.id);
+		return e;
+	}
+
+	// ------------------------------------------------------------------ discover
+
+	/**
+	 * Notices sessions started outside the hub. Reads only session files written since the last
+	 * pass. A session in a node's folder is attached to that node (and refreshes its summary on the
+	 * next pass); a session in a new git repository gets a node of its own, like /onboard would
+	 * create; anything else is listed for the hub as untracked until /onboard adds it.
+	 */
+	discover(opts: { piDir?: string; claudeDir?: string; now?: number; skipTemp?: boolean } = {}): DiscoverResult {
+		const now = opts.now ?? Date.now();
+		const piDir = opts.piDir ?? this.hub.opts.discoverDirs?.pi;
+		const claudeDir = opts.claudeDir ?? this.hub.opts.discoverDirs?.claude;
+		if (!piDir && !claudeDir) return { attached: 0, created: [], touched: 0, untracked: this.untracked() };
+		const last = Number(this.graph.getMeta("discovered_at") ?? 0);
+		// A little overlap: a file written during the last pass is read again rather than missed.
+		const since = last ? last - 120_000 : now - 7 * 86_400_000;
+		const found = [...(piDir ? scanPiSessions(piDir, since) : []), ...(claudeDir ? scanClaudeSessions(claudeDir, since) : [])];
+		let touched = 0;
+		for (const s of found) {
+			const src = this.graph.getSessionSource(s.path);
+			if (!src || (src.updated_at === (s.updatedAt ?? null) && src.messages === s.messages)) continue;
+			this.graph.touchSessionSource(s.path, s.updatedAt ?? null, s.messages);
+			const node = this.graph.getNode(src.node_id);
+			// Newer activity makes the node's summary stale, so the next pass includes it.
+			if (node && s.updatedAt && (!node.last_active || node.last_active < s.updatedAt)) this.graph.updateNode(node.id, { lastActive: s.updatedAt });
+			touched++;
+		}
+		const plan = planImport(this.graph, found, { skipTemp: opts.skipTemp });
+		const keep = plan.projects.filter((p) => p.existing || isGitRepo(p.cwd));
+		const res = keep.length ? this.hub.importSessions({ projects: keep, skipped: [], alreadyImported: 0 }) : { created: [], attached: 0 };
+		const prev = JSON.parse(this.graph.getMeta("untracked_sessions") ?? "[]") as Untracked[];
+		const map = new Map(prev.filter((u) => !this.graph.nodeByCwd(u.cwd)).map((u) => [u.cwd, u]));
+		for (const p of plan.projects.filter((p) => !keep.includes(p))) {
+			const u = map.get(p.cwd) ?? { cwd: p.cwd, paths: [], tools: [] };
+			u.paths = [...new Set([...u.paths, ...p.sessions.map((s) => s.path)])];
+			u.tools = [...new Set([...u.tools, ...p.sessions.map((s) => s.tool)])];
+			map.set(p.cwd, u);
+		}
+		const untracked = [...map.values()];
+		this.graph.setMeta("untracked_sessions", JSON.stringify(untracked));
+		this.graph.setMeta("discovered_at", String(now));
+		if (res.attached || touched) {
+			logEvent("lifecycle", { action: "discover", attached: res.attached, created: res.created.map((n) => n.slug), touched, untracked: untracked.length });
+		}
+		if (res.created.length) {
+			this.hub.events.emit("notice", { level: "info", text: `pi-one: new node${res.created.length > 1 ? "s" : ""} for sessions you started elsewhere: ${res.created.map((n) => n.slug).join(", ")}.` });
+		}
+		return { attached: res.attached, created: res.created, touched, untracked };
+	}
+
+	/** Folders with sessions outside any node, from the last discovery pass. */
+	untracked(): Untracked[] {
+		return JSON.parse(this.graph.getMeta("untracked_sessions") ?? "[]") as Untracked[];
 	}
 
 	// ------------------------------------------------------------------ merge
@@ -419,6 +583,7 @@ export class Lifecycle {
 					const u = JSON.parse(e.undo) as CompactUndo;
 					if (node.session_file && node.session_file !== u.sessionFile) this.retire(node.session_file, node, node.id, "after undo of a compaction");
 					this.unretire(u.retired);
+					if (u.folded) this.graph.setSessionSourcesFolded(u.folded, null);
 					this.graph.updateNode(node.id, { sessionFile: u.sessionFile, brief: u.prevBrief, tokens: u.prevTokens });
 					break;
 				}
@@ -477,7 +642,7 @@ export function describeEvent(graph: GraphStore, e: LifecycleEventRow): string {
 			return `${n} split into ${kids}`;
 		}
 		case "compact":
-			return `${n} compacted: fresh session with a brief (${e.reason})`;
+			return e.reason.startsWith("merged ") ? `${n}: ${e.reason}` : `${n} compacted: fresh session with a brief (${e.reason})`;
 		default:
 			return isRepair(e.action) ? `${describeRepair(graph, e)} · repair` : `${n}: ${e.action}`;
 	}

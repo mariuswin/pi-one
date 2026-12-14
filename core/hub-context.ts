@@ -36,10 +36,12 @@ export interface HubMapInput {
 	changes?: string[];
 	/** Queued and running Claude Code jobs, one line each. */
 	jobs?: string[];
+	/** Folders with sessions the user started outside any node (lifecycle discover). */
+	untracked?: { cwd: string; paths: string[]; tools: string[] }[];
 }
 
 /** The hub's system-prompt section: map of all active nodes (L0), focus, ready tasks. */
-export function buildHubMap({ graph, focus, ready, tasksNote, changes = [], jobs = [] }: HubMapInput): string {
+export function buildHubMap({ graph, focus, ready, tasksNote, changes = [], jobs = [], untracked = [] }: HubMapInput): string {
 	const tree = renderTree(graph, { focusId: focus?.id });
 	const archived = graph.listNodes({ status: "archived" }).filter((n) => !n.merged_into);
 	const out: string[] = [
@@ -72,6 +74,14 @@ export function buildHubMap({ graph, focus, ready, tasksNote, changes = [], jobs
 		...(archived.length ? [`Archived: ${archived.slice(0, 40).map((n) => n.slug).join(", ")}${archived.length > 40 ? ` … (${archived.length - 40} more)` : ""}`] : []),
 		...(changes.length ? ["", "## Recent graph changes", ...changes.map((c) => `- ${c}`)] : []),
 		...(jobs.length ? ["", "## Claude Code jobs", ...jobs.map((j) => `- ${j}`)] : []),
+		...(untracked.length
+			? [
+					"",
+					"## Sessions outside any node",
+					"The user started these in folders the graph does not know. Mention them when relevant; /onboard adds them as nodes.",
+					...untracked.slice(0, 10).map((u) => `- ${u.cwd}: ${u.paths.length} session(s), ${u.tools.map((t) => (t === "claude" ? "Claude Code" : t)).join(", ")}`),
+				]
+			: []),
 		"",
 		`## Focus\n${focus ? `${focus.slug} (${focus.kind})` : "none (you, the hub, are answering)"}`,
 		"",

@@ -36,6 +36,7 @@ session is open (it holds the node lock, see [Working in a node directly](#worki
 | --- | --- | --- |
 | Summary refresh | After every node turn while the node is not focused (`node_send`, tool use by the hub …); when you leave a focused node; in the sweep for stale nodes idle > 10 min. | `summary_l0`, `summary_l1`, `summary_at` (stale = `last_active` newer than `summary_at`). Model class `cheap`, `private` for private nodes. Always on. |
 | Compact | After the summary refresh, and in the sweep, when the context reaches `compactTokens` (100k) or `compactPercent` (60 %) of the window. | A handover brief (≤ 400 words, same model class as summaries) goes into `brief` and `summary_l2`; the old session file becomes a `session_source` of the node (readable with `past_sessions`); `session_file` is cleared, so the next turn starts a fresh session whose system prompt carries the brief. Skipped if a turn ran while the brief was written. Undo makes the old file live again and the newer one a past session. |
+| Merge sessions | Sweep (at most 3 nodes per pass): a node has two or more open conversations (its live pi session and Claude Code sessions not merged yet) and none was written for `mergeSessionsHours` (12). By hand: `/merge-sessions <slug>`. | A briefing (≤ 600 words, newer wins over older; model class `cheap`, `private` for private nodes) is written from the end of every conversation and the earlier `brief`. A fresh pi session is seeded with it (a user message with the briefing and the list of merged sessions, a short acknowledgement) and becomes `session_file`; the old pi session becomes a past session; the Claude Code sessions get `folded_at`, so `M-m J` offers only the new session (`--all` shows the rest). A Claude Code session written after it was merged is offered again. Skipped if a conversation was written in the last `idleMinutes` (Claude Code has no lock, it may be open) or changed while the briefing was written. Undo restores the old pi session and offers the Claude Code sessions again. |
 | Merge (same folder) | Sweep: two nodes with the same `cwd` and the same privacy. | The loser's live session and imported sessions become past sessions of the winner; its child nodes, items and folder grants move; its folder is granted to the winner if it differs; the winner's `brief` gets a paragraph with the loser's summary; the loser is archived with `merged_into`. Winner: has a session, was active last, is older. |
 
 A merge the user undid is not done again. The sweep runs 15 s after start and every
@@ -48,10 +49,19 @@ A merge the user undid is not done again. The sweep runs 15 s after start and ev
 {
   "auto": true,
   "compactTokens": 100000, "compactPercent": 60,
-  "merge": true,
+  "merge": true, "mergeSessionsHours": 12,
   "sweepMinutes": 30, "idleMinutes": 10
 }
 ```
+
+**Sessions started elsewhere.** The hub notices pi and Claude Code sessions you start outside it
+(`Lifecycle.discover`): before a hub turn (at most once a minute) and in every sweep it reads the
+session files written since the last pass. A session in a node's folder is attached to that node
+(its summary is refreshed on the next pass, and it counts for merging); a session in a git
+repository without a node gets a node of its own, as `/onboard` would create it; any other folder
+is listed in the hub's map under "Sessions outside any node" until you `/onboard` it. Temporary
+folders and pi-one's own sessions are skipped. Only the session directories are read
+(`~/.pi/agent/sessions`, `~/.claude/projects`); this runs in hub mode only.
 
 `"auto": false` keeps only the summary refresh. Nodes are never archived on their own (`/archive`
 does it by hand). Open tasks are not moved when nodes merge (they
@@ -127,6 +137,7 @@ You rarely need these: the first start sets everything up, and nodes are used th
 | `/summarize [slug]` | Regenerate the L0/L1 summaries now (normally automatic). |
 | `/archive <slug>` | Archive a node by hand (asks first; status only, nothing is deleted; undoable). |
 | `/changes [slug]` | What the session management did, with ids. |
+| `/merge-sessions <slug>` | Merge the node's pi session and its Claude Code sessions into one pi session now (see Merge sessions above; undoable). |
 | `/undo <id>` | Revert one change. |
 | `/restore <slug>` | Bring an archived node back. |
 | `/tasks [slug] [--all]` | Task tree of a node, or of all nodes. |

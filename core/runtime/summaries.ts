@@ -89,6 +89,30 @@ export async function summarizeNode(
 }
 
 /** A handover briefing for a fresh session of the node (used when a long session is rotated). */
+const MERGE_BRIEF = `Several work sessions of one project (pi and Claude Code conversations, newest first, each
+possibly cut at its start) are merged into one fresh session of the same assistant. The old conversations stay
+readable, but the new session starts only with your briefing. Write it in plain text, at most 600 words: the
+project's goal, its current state, decisions and their reasons, files or places involved, open next steps per
+topic, preferences of the user you noticed. Where sessions disagree, the newer one wins; say so. Only facts from
+the transcripts. No secrets, keys or credentials.`;
+
+/** A briefing from several sessions at once (lifecycle mergeSessions); `transcripts` is already rendered. */
+export async function writeMergeBrief(completer: Completer, model: Model<Api>, node: NodeRow, transcripts: string, signal?: AbortSignal): Promise<string> {
+	if (!transcripts.trim()) return "";
+	const res = await completer.completeSimple(
+		model,
+		{
+			systemPrompt: MERGE_BRIEF,
+			messages: [{ role: "user", content: `Project "${node.title}" (kind ${node.kind}).\n\n${transcripts}`, timestamp: Date.now() }],
+		},
+		{ signal },
+	);
+	if (res.stopReason === "error") throw new Error(res.errorMessage ?? "brief model failed");
+	const text = res.content.map((c) => (c.type === "text" ? c.text : "")).join("").trim();
+	if (!text) throw new Error("brief model returned no text");
+	return text.slice(0, 8000);
+}
+
 export async function writeBrief(
 	completer: Completer,
 	model: Model<Api>,

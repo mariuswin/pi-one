@@ -50,6 +50,11 @@ export interface HubEvents {
 }
 
 export interface HubOptions {
+	/**
+	 * Where the discovery pass looks for sessions started outside the hub. Unset: it does not look
+	 * (tests must never read the user's real sessions); the extension passes pi's and Claude Code's.
+	 */
+	discoverDirs?: { pi: string; claude: string };
 	/** notmuch and emacsclient for the mail tools; tests pass fixtures. Default: the real ones. */
 	mail?: MailDeps;
 	/** Creates the ModelRuntime shared by node sessions and summaries. */
@@ -226,7 +231,15 @@ export class Hub {
 		const cls = this.graph.isPrivate(node.id) ? "private" : "cheap";
 		const { model, fallback } = await this.resolveModel(cls);
 		if (!model) throw new Error(`No model for class "${cls}"${fallback ? ` (${fallback})` : ""}.`);
-		const s = await summarizeNode(await this.modelRuntime(), model, node, session.messages, signal);
+		// Work done outside the hub since the last summary (Claude Code, other pi sessions in its folder,
+		// found by the discovery pass) belongs in it too: the newest three, their latest part.
+		const outside = this.graph
+			.sessionSources(node.id)
+			.filter((src) => src.path !== node.session_file && src.updated_at && (!node.summary_at || src.updated_at > node.summary_at))
+			.slice(0, 3)
+			.reverse()
+			.flatMap((src) => readTranscript(src.path, src.tool).slice(-40).map((l) => ({ role: l.role, content: l.text })));
+		const s = await summarizeNode(await this.modelRuntime(), model, node, [...outside, ...session.messages] as never, signal);
 		return this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1, summaryAt: startedAt });
 	}
 

@@ -1,3 +1,4 @@
+import { claudeProjectsDir, piSessionsDir } from "../core/import/sessions.ts";
 import type { Model } from "@earendil-works/pi-ai";
 import { realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -46,6 +47,8 @@ export class HubState {
 	releaseLock: (() => void) | undefined;
 	/** Set in a private node's own session when its trusted model is not usable: input is refused. */
 	blockInput: string | undefined;
+	/** When the hub last looked for sessions started elsewhere (ms). */
+	lastDiscover = 0;
 	/** A private node's own session stays on this model (its private class). */
 	pinnedModel: Model<any> | undefined;
 
@@ -59,6 +62,7 @@ export class HubState {
 			hubDenyTools: () => hubFlagDenies(),
 			modelRuntime: () => ModelRuntime.create(),
 			fallbackModel: () => this.ctx?.model,
+			discoverDirs: { pi: piSessionsDir(), claude: claudeProjectsDir() },
 		});
 		return this.hub;
 	}

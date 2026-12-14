@@ -37,6 +37,8 @@ const STATUS_WIDGET = "pi-one";
 const STREAM_WIDGET = "pi-one-stream";
 const KEEP_TURNS = 6;
 const IDLE_DISPOSE_MS = 30 * 60_000;
+/** How often a hub turn may look for sessions started elsewhere (the sweep looks every 30 min too). */
+const DISCOVER_EVERY_MS = 60_000;
 
 
 /** Switches this pi session to a model class of ~/.pi/hub/models.json (model and thinking level). */
@@ -236,6 +238,16 @@ export default function piOne(pi: ExtensionAPI): void {
 
 	pi.on("before_agent_start", async (event) => {
 		if (st.mode === "hub" && st.hub) {
+			// Sessions started elsewhere since the last look, so this turn already knows them (cheap:
+			// only files written since then are read). Synchronous, so it cannot interleave with a merge's writes.
+			if (Date.now() - st.lastDiscover > DISCOVER_EVERY_MS) {
+				st.lastDiscover = Date.now();
+				try {
+					st.hub.lifecycle.discover();
+				} catch (e) {
+					logEvent("lifecycle", { action: "failed", task: "discover", error: (e as Error).message });
+				}
+			}
 			const { tasks, note } = await st.hub.readyTasks().catch(() => ({ tasks: [], note: "(tasks unavailable)" }));
 			event.systemPromptOptions.sections ??= {};
 			event.systemPromptOptions.sections["hub-map"] = buildHubMap({
@@ -245,6 +257,7 @@ export default function piOne(pi: ExtensionAPI): void {
 				tasksNote: note,
 				changes: st.hub.lifecycle.recent({ since: new Date(Date.now() - 86_400_000).toISOString(), limit: 8 }),
 				jobs: st.hub.claude.describeActive(),
+				untracked: st.hub.lifecycle.untracked(),
 			});
 		} else if (st.mode === "node" && st.self && st.hub) {
 			const kind = st.hub.kinds.get(st.self.kind);
@@ -551,8 +564,37 @@ function registerNodeCommands(pi: ExtensionAPI, st: HubState): void {
 		},
 	});
 
+	pi.registerCommand("merge-sessions", {
+		description: "Merge a node's open conversations (its pi session and Claude Code sessions) into one fresh pi session with a briefing: /merge-sessions <slug>",
+		getArgumentCompletions: slugCompletions(st),
+		handler: async (args, ctx) => {
+			if (!requireHub(st, ctx)) return;
+			const hub = st.hub;
+			try {
+				const n = hub.graph.requireSlug(args.trim());
+				ctx.ui.notify(`Merging the conversations of ${n.slug}…`, "info");
+				// In the lifecycle queue, so it never runs beside a sweep; its reason for refusing reaches the user.
+				let failed: unknown;
+				const e = await hub.lifecycle.enqueue(`merge sessions ${n.slug}`, async () => {
+					try {
+						const r = await hub.lifecycle.mergeSessions(n, false);
+						if (r) hub.lifecycle.recordManual([r]);
+						return r;
+					} catch (err) {
+						failed = err;
+						return undefined;
+					}
+				});
+				if (failed) report(ctx, failed);
+				else if (!e) ctx.ui.notify(`${n.slug}: nothing merged.`, "warning");
+			} catch (e) {
+				report(ctx, e);
+			}
+		},
+	});
+
 	pi.registerCommand("changes", {
-		description: "What the automatic session management did (merge, split, compact, dormant, archive), with ids for /undo",
+		description: "What the automatic session management did (merge, compact, merged sessions, archive), with ids for /undo",
 		handler: async (args, ctx) => {
 			if (!requireHub(st, ctx)) return;
 			const hub = st.hub;
