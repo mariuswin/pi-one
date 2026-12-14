@@ -10,6 +10,9 @@
  * 4. Private nodes never get tools that send content off the machine: the web tools always (a
  *    search query leaves through SearXNG's upstream engines, read_url fetches remote pages), plus
  *    `privateDenyTools` from policy.json. This rule cannot be switched off.
+ * 5. The inverse: tools that read private data (the user's mail) exist only in private nodes, which
+ *    run on the trusted model. A non-private node loses them whatever its kind or policy says; this
+ *    rule cannot be switched off either. (The hub has them; it does not go through this selection.)
  *
  * Note: tools of other packages run with the hub's rights, not inside the node's sandbox; a package
  * whose tools read files can read past the node's folder. Keep such packages out with
@@ -20,6 +23,9 @@ import type { PolicyConfig } from "./access.ts";
 
 /** Tools that send what the model writes to the internet (pi-web). Never in private nodes. */
 export const WEB_TOOLS = ["web_search", "read_url"] as const;
+
+/** Tools that read the user's private data (core/mail). Only in private nodes. */
+export const PRIVATE_ONLY_TOOLS = ["mail_*"] as const;
 
 export interface ToolOrigin {
 	name: string;
@@ -47,7 +53,7 @@ export function hubFlagDenies(argv: readonly string[] = process.argv): string[] 
 	return argv.includes("--no-web") ? [...WEB_TOOLS] : [];
 }
 
-export type DropReason = "kind" | "kind-extension" | "policy" | "hub" | "private";
+export type DropReason = "kind" | "kind-extension" | "policy" | "hub" | "private" | "not-private";
 
 export function selectNodeTools(tools: ToolOrigin[], r: NodeToolRules): { active: string[]; dropped: { name: string; reason: DropReason }[] } {
 	const active: string[] = [];
@@ -56,6 +62,7 @@ export function selectNodeTools(tools: ToolOrigin[], r: NodeToolRules): { active
 	for (const t of tools) {
 		let reason: DropReason | undefined;
 		if (r.private && matchesPattern(t.name, privateDeny)) reason = "private";
+		else if (!r.private && matchesPattern(t.name, [...PRIVATE_ONLY_TOOLS])) reason = "not-private";
 		else if (matchesPattern(t.name, r.policy.nodeDenyTools)) reason = "policy";
 		else if (r.hubDeny && matchesPattern(t.name, r.hubDeny)) reason = "hub";
 		else if (t.own ? !matchesPattern(t.name, r.kindTools) : !matchesPattern(t.name, r.extensionTools)) reason = t.own ? "kind" : "kind-extension";

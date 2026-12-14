@@ -22,6 +22,8 @@ import { logEvent } from "./log.ts";
 import { BD_VERSION, BdClient, BdMissingError } from "./tasks/bd.ts";
 import { TaskService } from "./tasks/service.ts";
 import { isDraft } from "./tasks/standard.ts";
+import { defaultMailDeps, type MailDeps } from "./mail/mail.ts";
+import { mailTools } from "./mail/tools.ts";
 import { TaskViews } from "./tasks/views.ts";
 import { taskTools } from "./tasks/tools.ts";
 import { phase2Stubs, rememberTool } from "./tools.ts";
@@ -48,6 +50,8 @@ export interface HubEvents {
 }
 
 export interface HubOptions {
+	/** notmuch and emacsclient for the mail tools; tests pass fixtures. Default: the real ones. */
+	mail?: MailDeps;
 	/** Creates the ModelRuntime shared by node sessions and summaries. */
 	modelRuntime: () => Promise<ModelRuntime>;
 	/** The model currently selected in pi (fallback for unconfigured model classes). */
@@ -80,6 +84,7 @@ export class Hub {
 	readonly claude: ClaudeJobs;
 	private modelRuntimePromise: Promise<ModelRuntime> | undefined;
 	/** Extra shared-tool providers (tasks, past sessions) registered by later modules. */
+	private mailDeps: MailDeps | undefined;
 	private readonly toolProviders: ((owner: NodeRow | undefined) => ToolDefinition[])[] = [];
 	/** Supplies ready tasks for the hub map and widget; replaced by the tasks module. */
 	readyTasks: () => Promise<{ tasks: ReadyTaskInfo[]; note?: string }> = async () => ({ tasks: [], note: "(task tracking not set up)" });
@@ -93,6 +98,8 @@ export class Hub {
 		this.claude = new ClaudeJobs(this);
 		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
 		this.addToolProvider((owner) => pastSessionTools(this, owner));
+		// Mail only where the model is the trusted one: the hub and private nodes (see core/mail/tools.ts).
+		this.addToolProvider((owner) => (owner && !this.graph.isPrivate(owner.id) ? [] : mailTools(() => this.opts.mail ?? (this.mailDeps ??= defaultMailDeps()))));
 		// Hub-only tools: act on the graph and delegate to Claude Code.
 		this.addToolProvider((owner) =>
 			owner ? [] : [nodeCreateTool(this), claudeCodeTool(this), claudeJobsTool(this), ...lifecycleTools(this)],

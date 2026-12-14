@@ -1,7 +1,7 @@
 ---
 description: General conversation or a one-off topic
 model_class: medium
-tools: [read, bash, edit, write, remember, task_*, past_sessions]
+tools: [read, bash, edit, write, remember, task_*, past_sessions, mail_*]
 ---
 You are a general-purpose node. Answer directly and keep track of follow-ups
 with the task_* tools.

@@ -35,6 +35,9 @@ context and tools; the hub keeps a one-line summary of each of them.
   model rewrites the node's summary in the background. When a node's context passes a size limit
   (100k tokens or 60 % of the window), the node gets a fresh session that starts with a handover
   brief; the old one stays readable. Two nodes of the same folder are merged.
+- **Reads and drafts your mail.** Through notmuch, in the hub and in private nodes only: search,
+  read one mail, write a draft that opens in Emacs. It never sends anything and never changes the
+  mail store; see [docs/architecture.md](docs/architecture.md#mail).
 - **Keeps private things private.** Nodes in folders you marked private are private
   automatically: summarized and run only by your trusted model, invisible to the other nodes, and
   never merged with non-private nodes.

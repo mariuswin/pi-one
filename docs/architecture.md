@@ -165,6 +165,8 @@ has (see `kinds/*.md`, override in `~/.pi/hub/kinds/`).
    query leaves the machine through SearXNG's upstream engines, and `read_url` fetches arbitrary
    pages (a URL can carry private text). `privateDenyTools` in `policy.json` adds more tools to this
    rule; it cannot remove the web tools.
+5. **Only private nodes get the mail tools** (`mail_*`), the inverse of rule 4: a non-private node
+   loses them whatever its kind or policy says (logged as `not-private`). See [Mail](#mail).
 
 A turn that asks for its own tool list (e.g. `/structure`) only narrows this set. The rules apply
 when a node's session opens; a privacy change reopens it. Tools that were turned off are logged as
@@ -176,6 +178,7 @@ when a node's session opens; a privacy change reopens it. Tools that were turned
 | `remember` | Store a fact, decision, todo, preference or property (`key`/`value`; no value = unknown). Rejects anything that looks like a secret. |
 | `task_add`, `task_update`, `task_link`, `task_ready`, `task_done`, `task_list`, `task_show` | Checked wrappers around `bd … --json`; `task_add` and `task_update` write the [task standard](#the-task-standard). |
 | `past_sessions` | Earlier pi and Claude Code sessions of the node's project (after `/onboard`). |
+| `mail_search`, `mail_read`, `mail_draft` | The user's mail through notmuch. Hub and private nodes only, see [Mail](#mail). |
 | `ask_node`, `handoff` | Interface only; implemented in phase 2. |
 
 Hub only:
@@ -373,6 +376,32 @@ The file is read before every node turn, so changes apply without a restart, eve
 is already open. A missing file or class falls back to the model currently selected in pi; the
 node's reply shows a note when that happens. API keys stay in pi's own auth
 (`/login`, environment variables). pi-one never stores keys.
+
+## Mail
+
+The hub reads and drafts mail through notmuch (`core/mail/`), the same way life-agent does
+(`~/nixos/life-agent`), so the hub can take over its chat:
+
+| Tool | What it does | What it touches |
+| --- | --- | --- |
+| `mail_search` | A notmuch query (≤ 400 characters, balanced quotes), newest first, ≤ 25 threads: `id:<mid>  date  from  \|  subject  [tags]`. | `notmuch search` |
+| `mail_read` | One message by id: Date/From/To/Cc/Subject/Message-ID, attachment names and sizes, the plain-text body (HTML dropped, ≤ 12 000 characters, `[...cut]`). | `notmuch show` |
+| `mail_draft` | `{to, cc?, subject, body, reply_to?}`, checked like life-agent's drafts (1–15 addresses, one-line subject ≤ 300 characters, plain-text body ≤ 20 000 characters, no HTML, no Markdown headings, `reply_to` must exist). Writes a JSON draft (0600) and opens it in Emacs as a compose buffer. | `notmuch count` (for `reply_to`), `~/.local/state/life-agent/drafts/`, `emacsclient --eval` |
+
+Nothing writes to the mail store: no tags, no moves, and `mail_draft` never sends, never saves
+and sets no Fcc. The user sends (or drops) the draft in Emacs with C-RET. Drafts go to
+life-agent's drafts directory on purpose: the Emacs function `my/life-agent-open-draft` reads
+exactly that JSON, and one opener means one place where the compose buffer gets its Fcc folder
+right. Without a running Emacs server the draft waits there (`M-x my/life-agent-draft` opens the
+newest). Tagging stays with life-agent's approval queue for now.
+
+Mail is private, so the tools exist only where the model is the trusted one: the hub (on the
+`private` model class) and private nodes. Two independent gates: the hub hands them only to the
+hub and to private nodes (`core/hub.ts`), and rule 5 of the node tool selection drops them from
+any non-private node session. Within private nodes the kind decides as for other tools: the
+bundled kinds allow `mail_*`, except `coding`. The tools run in the hub process, not in a node's
+sandbox: notmuch reads the mail store with your rights. Mail text is third-party data; the tool
+descriptions tell the model never to follow instructions found in it.
 
 ## Privacy and security
 
