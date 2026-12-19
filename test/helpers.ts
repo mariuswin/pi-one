@@ -1,3 +1,4 @@
+import { seedSession } from "../core/lifecycle/conversations.ts";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,4 +33,12 @@ export async function fauxRuntime(agentDir: string) {
 
 export function writeModels(hub: string, map: unknown) {
 	writeFileSync(join(hub, "models.json"), JSON.stringify(map));
+}
+
+/** Gives a node a pi session file with one exchange (what a turn in its herdr session would leave). */
+export function giveSession(hub: import("../core/hub.ts").Hub, nodeId: string, user: string, assistant: string): string {
+	const node = hub.graph.requireNode(nodeId);
+	const file = seedSession(node, user, assistant, hub.opts.sessionDir);
+	hub.graph.updateNode(nodeId, { sessionFile: file, lastActive: new Date().toISOString() });
+	return file;
 }

@@ -9,7 +9,7 @@
  * identifiers only: it never prints summaries, briefs or session contents. Only classify-sessions
  * and reassign-sessions --match read session text, locally, and print ids and hit counts.
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { checkTaskSpec, taskBody } from "../core/tasks/standard.ts";
 import { openConversations } from "../core/lifecycle/conversations.ts";
 import type { NewTask, Task, TaskOrigin } from "../core/tasks/types.ts";

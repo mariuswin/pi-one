@@ -10,7 +10,7 @@ import type { GraphStore } from "../graph/store.ts";
 import type { NodeRow } from "../graph/types.ts";
 import { privateByPath, tooBroad, within } from "../policy/access.ts";
 import { hubDir, readHubState } from "../paths.ts";
-import { NODE_MARKER } from "../runtime/runtime.ts";
+import { NODE_MARKER } from "../session-marker.ts";
 
 /** "pi", "claude", or the id of a configured harness (core/harness). */
 export type SessionTool = "pi" | "claude" | (string & {});

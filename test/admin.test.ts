@@ -11,7 +11,6 @@ import { workspaceOf } from "../core/policy/access.ts";
 import { BdClient } from "../core/tasks/bd.ts";
 import { TaskService } from "../core/tasks/service.ts";
 import { viewFiles } from "../core/tasks/views.ts";
-import { NodeRuntime } from "../core/runtime/runtime.ts";
 import { fauxRuntime, tempLayout } from "./helpers.ts";
 
 function setup() {
@@ -386,8 +385,6 @@ describe("repairs and the running hub", () => {
 		const hub = new Hub({
 			modelRuntime: async () => modelRuntime,
 			fallbackModel: () => modelRuntime.getModel("faux", "strong-1"),
-			isHubExtension: () => false,
-			withRuntime: true,
 			graphPath: ":memory:",
 			agentDir: l.agent,
 			sessionDir: l.sessions,
@@ -402,14 +399,12 @@ describe("repairs and the running hub", () => {
 		expect(hub.lifecycle.recent({ includeUndone: true })[0]).toMatch(/undone/);
 	});
 
-	it("a rename is undone with pi-one-admin (the hub refuses, the tasks need relabelling), and a node session sees the new slug", async () => {
+	it("a rename is undone with pi-one-admin (the hub refuses, the tasks need relabelling)", async () => {
 		const l = tempLayout();
 		const { modelRuntime } = await fauxRuntime(l.agent);
 		const hub = new Hub({
 			modelRuntime: async () => modelRuntime,
 			fallbackModel: () => modelRuntime.getModel("faux", "strong-1"),
-			isHubExtension: () => false,
-			withRuntime: true,
 			graphPath: ":memory:",
 			agentDir: l.agent,
 			sessionDir: l.sessions,
@@ -417,31 +412,11 @@ describe("repairs and the running hub", () => {
 		});
 		const n = hub.createNode({ kind: "general", title: "Org" });
 		expect(n.cwd).toBe(workspaceOf("org"));
-		const s1 = await hub.runtime!.openNode(n.id);
 		const e = renameNode(hub.graph, "org", "notes");
 		expect(hub.graph.requireNode(n.id).cwd).toBe(workspaceOf("notes"));
 		expect(hub.lifecycle.recent()[0]).toMatch(/org|notes: renamed org → notes/);
 		expect(() => hub.lifecycle.undo(e.id)).toThrow(/pi-one-admin undo/);
-		const s2 = await hub.runtime!.openNode(n.id);
-		expect(s2).not.toBe(s1);
-		await hub.runtime!.disposeAll();
-	});
-
-	it("an open node session is rebuilt when its folder changed underneath", async () => {
-		const l = tempLayout();
-		const { modelRuntime } = await fauxRuntime(l.agent);
-		const g = new GraphStore(":memory:");
-		const rt = new NodeRuntime({ graph: g, agentDir: l.agent, sessionDir: l.sessions, modelRuntime: async () => modelRuntime, fallbackModel: () => modelRuntime.getModel("faux", "other-1"), sharedTools: () => [], isHubExtension: () => false });
-		const n = g.createNode({ kind: "general", title: "N", cwd: l.work });
-		const s1 = await rt.openNode(n.id);
-		expect(await rt.openNode(n.id)).toBe(s1);
-		const other = join(l.root, "elsewhere");
-		mkdirSync(other);
-		moveCwd(g, n.slug, other);
-		const s2 = await rt.openNode(n.id);
-		expect(s2).not.toBe(s1);
-		expect(await rt.openNode(n.id)).toBe(s2);
-		await rt.disposeAll();
+		await hub.dispose();
 	});
 });
 

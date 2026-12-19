@@ -42,7 +42,7 @@ describe("session import", () => {
 		const found = [...scanPiSessions(f.piDir), ...scanClaudeSessions(f.ccDir)];
 		expect(found.map((s) => s.tool).sort()).toEqual(["claude", "pi", "pi", "pi"]);
 		const { modelRuntime } = await fauxRuntime(f.l.agent);
-		const hub = new Hub({ modelRuntime: async () => modelRuntime, fallbackModel: () => undefined, isHubExtension: () => false, withRuntime: false, graphPath: ":memory:" });
+		const hub = new Hub({ modelRuntime: async () => modelRuntime, fallbackModel: () => undefined, graphPath: ":memory:" });
 		const plan = planImport(hub.graph, found, { skipTemp: false });
 		expect(plan.projects.map((p) => [p.cwd, p.kind, p.parentCwd, p.adopt?.path])).toEqual([
 			[f.proj, "coding", undefined, f.newer],

@@ -2,10 +2,10 @@
  * Automatic session management: keeps the graph of node sessions small and current without the
  * user managing sessions by hand.
  *
- * - summaries: refreshed after every node turn that is not part of an ongoing focus (node_send,
- *   delegations), and when the user leaves a focused node;
- * - compact: a session that grew past a size limit is rotated: a handover brief starts a fresh
- *   session, the old one stays readable through past_sessions;
+ * - summaries: refreshed in the sweep for nodes whose sessions were written since the last summary
+ *   (the discovery pass notices the writes) and that have been quiet for `idleMinutes`;
+ * - idle terminals: node sessions in herdr that were quiet for `closeIdleHours` are closed, so their
+ *   lock is free again (pi compacts a running session itself; pi-one does not);
  * - merge: two nodes for the same folder become one;
  * - merge sessions: a node's open conversations (its pi session and Claude Code sessions) become
  *   one fresh pi session with a briefing from all of them, once they have been quiet for a while;
@@ -18,7 +18,7 @@
  * private and non-private nodes are never merged and private content goes only to the `private`
  * model class; every action is recorded in lifecycle_event with what is needed to undo it.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { GraphStore } from "../graph/store.ts";
 import type { LifecycleEventRow, NodeRow, NodeStatus } from "../graph/types.ts";
@@ -30,18 +30,16 @@ import { lockHolder, nodeLockName } from "../lock.ts";
 import { logEvent } from "../log.ts";
 import { hubDir } from "../paths.ts";
 import { tooBroad } from "../policy/access.ts";
-import { writeBrief, writeMergeBrief } from "../runtime/summaries.ts";
+import { writeMergeBrief } from "../runtime/summaries.ts";
 
 export interface LifecycleConfig {
-	/** false: only summaries are refreshed; nothing is compacted or merged. */
+	/** false: only summaries are refreshed; nothing is merged or closed. */
 	auto: boolean;
-	/** Rotate a node session when its context reaches this many tokens … */
-	compactTokens: number;
-	/** … or this share (percent) of the model's context window. */
-	compactPercent: number;
 	merge: boolean;
 	/** Merge a node's open conversations into one once all of them were quiet this long (hours). */
 	mergeSessionsHours: number;
+	/** Close a node's herdr terminal once its session was quiet this long (hours); 0 = never. */
+	closeIdleHours: number;
 	sweepMinutes: number;
 	/** The sweep leaves nodes alone that were active in the last `idleMinutes`. */
 	idleMinutes: number;
@@ -49,10 +47,9 @@ export interface LifecycleConfig {
 
 export const DEFAULT_LIFECYCLE: LifecycleConfig = {
 	auto: true,
-	compactTokens: 100_000,
-	compactPercent: 60,
 	merge: true,
 	mergeSessionsHours: 12,
+	closeIdleHours: 12,
 	sweepMinutes: 30,
 	idleMinutes: 10,
 };
@@ -141,7 +138,7 @@ export class Lifecycle {
 
 	isProtected(id: string): boolean {
 		// Also a node the user is working in directly (its own session open, see core/lock.ts).
-		return this.protect().includes(id) || this.hub.runtime?.activeNodeId === id || !!lockHolder(nodeLockName(id));
+		return this.protect().includes(id) || !!lockHolder(nodeLockName(id));
 	}
 
 	/** The summary is older than the node's last turn. */
@@ -179,26 +176,11 @@ export class Lifecycle {
 		} while (q !== this.queue);
 	}
 
-	/** Hook after a node turn. A focused node is maintained when the user leaves it. */
-	afterTurn(node: NodeRow): void {
-		if (this.protect().includes(node.id)) return;
-		// Let the runtime settle first; the turn's promise resolves before this runs.
-		setTimeout(() => void this.enqueue(`maintain ${node.slug}`, () => this.maintainNode(node.id)), 0);
-	}
-
-	/** Refreshes a stale summary, then compacts an oversized session. */
-	async maintainNode(id: string, opts: { report?: boolean } = {}): Promise<LifecycleEventRow[]> {
-		const out: LifecycleEventRow[] = [];
-		let node = this.graph.getNode(id);
-		if (!node || node.status === "archived" || !this.hub.runtime) return out;
-		const cfg = this.config();
-		if (this.isStale(node)) node = await this.hub.summarize(id);
-		if (cfg.auto && this.needsCompaction(node, cfg) && !this.isProtected(id)) {
-			const e = await this.compact(node);
-			if (e) out.push(e);
-		}
-		if (opts.report !== false) this.report(out);
-		return out;
+	/** Refreshes the node's summary when its sessions were written since the last one. */
+	async refreshSummary(id: string): Promise<NodeRow | undefined> {
+		const node = this.graph.getNode(id);
+		if (!node || node.status === "archived" || !this.isStale(node)) return node;
+		return this.hub.summarize(id);
 	}
 
 	/** Periodic pass over the whole graph. */
@@ -211,6 +193,7 @@ export class Lifecycle {
 		} catch (e) {
 			logEvent("lifecycle", { action: "failed", task: "discover", error: (e as Error).message });
 		}
+		if (cfg.auto && cfg.closeIdleHours > 0) await this.closeIdleTerminals(now, cfg.closeIdleHours);
 		if (cfg.auto && cfg.merge) out.push(...this.mergeDuplicates());
 		if (cfg.auto && cfg.merge) {
 			let merges = 0;
@@ -228,19 +211,48 @@ export class Lifecycle {
 				}
 			}
 		}
-		// Summaries of idle nodes (e.g. after a crash) and oversized sessions.
+		// Summaries only read session files, so an open session (its lock held) gets one too.
 		for (const n of live()) {
-			if (this.isProtected(n.id) || (n.last_active && now - Date.parse(n.last_active) < cfg.idleMinutes * 60_000)) continue;
-			if (!this.isStale(n) && !(cfg.auto && this.needsCompaction(n, cfg))) continue;
-			// One failing model call must not stop the pass or hide what it already changed.
+			if (!this.isStale(n) || (n.last_active && now - Date.parse(n.last_active) < cfg.idleMinutes * 60_000)) continue;
+			// One failing model call must not stop the pass.
 			try {
-				out.push(...(await this.maintainNode(n.id, { report: false })));
+				await this.refreshSummary(n.id);
 			} catch (e) {
-				logEvent("lifecycle", { action: "failed", task: `maintain ${n.slug}`, error: (e as Error).message });
+				logEvent("lifecycle", { action: "failed", task: `summary ${n.slug}`, error: (e as Error).message });
 			}
 		}
 		this.report(out);
 		return out;
+	}
+
+	/**
+	 * Closes node terminals in herdr whose session file was not written for `hours` and that are not
+	 * working. Their lock is released, so merges can happen again; session_open starts them anew.
+	 * Without herdr this does nothing.
+	 */
+	async closeIdleTerminals(now = Date.now(), hours = this.config().closeIdleHours): Promise<string[]> {
+		const closed: string[] = [];
+		let terminals;
+		try {
+			terminals = await this.hub.sessions.herdr.nodeTerminals();
+		} catch {
+			return closed;
+		}
+		for (const [id, t] of terminals) {
+			const n = this.graph.getNode(id);
+			const state = t.status?.state;
+			if (!n || state === "working" || state === "blocked") continue;
+			const written = n.session_file && existsSync(n.session_file) ? statSync(n.session_file).mtimeMs : 0;
+			if (!written || now - written < hours * 3_600_000) continue;
+			try {
+				await this.hub.sessions.herdr.stop(t.address);
+				closed.push(n.slug);
+			} catch (e) {
+				logEvent("lifecycle", { action: "failed", task: `close terminal ${n.slug}`, error: (e as Error).message });
+			}
+		}
+		if (closed.length) logEvent("lifecycle", { action: "close_idle", nodes: closed });
+		return closed;
 	}
 
 	// ------------------------------------------------------------------ status
@@ -248,7 +260,6 @@ export class Lifecycle {
 	setStatus(n: NodeRow, status: NodeStatus, reason: string, auto = true): LifecycleEventRow {
 		const action = status === "archived" ? "archive" : status === "dormant" ? "dormant" : "restore";
 		this.graph.updateNode(n.id, { status });
-		if (status === "archived") this.hub.runtime?.dispose(n.id);
 		return this.graph.addLifecycleEvent({ action, nodeId: n.id, reason, undo: { from: n.status }, auto });
 	}
 
@@ -261,40 +272,6 @@ export class Lifecycle {
 		this.graph.updateNode(n.id, { lastActive: new Date().toISOString() });
 		this.report([e]);
 		return `Restored ${n.slug}.`;
-	}
-
-	// ------------------------------------------------------------------ compact
-
-	needsCompaction(n: NodeRow, cfg = this.config()): boolean {
-		if (!n.session_file || !existsSync(n.session_file)) return false;
-		if (n.tokens >= cfg.compactTokens) return true;
-		const u = this.hub.runtime?.usage(n.id);
-		return !!u?.percent && u.percent >= cfg.compactPercent;
-	}
-
-	/** Rotates the node's session: brief → fresh session; the old file becomes a past session. */
-	async compact(n: NodeRow, auto = true): Promise<LifecycleEventRow | undefined> {
-		const rt = this.hub.runtime;
-		if (!rt || !n.session_file) return undefined;
-		const old = n.session_file;
-		const session = await rt.openNode(n.id);
-		const cls = this.graph.isPrivate(n.id) ? "private" : "cheap";
-		const { model, fallback } = await this.hub.resolveModel(cls);
-		if (!model) throw new Error(`No model for class "${cls}"${fallback ? ` (${fallback})` : ""}.`);
-		const brief = await writeBrief(await this.hub.modelRuntime(), model, n, session.messages);
-		if (!brief) return undefined;
-		// A turn that ran meanwhile is not in the brief: try again later.
-		const cur = this.graph.getNode(n.id);
-		if (!cur || cur.last_active !== n.last_active || cur.session_file !== old || this.isProtected(n.id)) return undefined;
-		const tokens = cur.tokens;
-		const e = this.graph.tx(() => {
-			const retired = this.retire(old, cur, cur.id, `until ${new Date().toISOString().slice(0, 10)}`);
-			this.graph.updateNode(cur.id, { sessionFile: null, brief, summaryL2: brief, tokens: 0 });
-			const undo: CompactUndo = { sessionFile: old, retired, prevBrief: cur.brief, prevTokens: tokens };
-			return this.graph.addLifecycleEvent({ action: "compact", nodeId: cur.id, reason: `context reached ${tokens} tokens`, undo, auto });
-		});
-		rt.dispose(n.id);
-		return e;
 	}
 
 	// ------------------------------------------------------------------ merge sessions
@@ -354,7 +331,6 @@ export class Lifecycle {
 			const what = `${convs.length} conversation${convs.length === 1 ? "" : "s"} (${convs.filter((c) => c.tool === "pi").length} pi, ${folded.length} Claude Code)`;
 			return this.graph.addLifecycleEvent({ action: "compact", nodeId: cur.id, reason: `merged ${what} into one session`, undo, auto });
 		});
-		this.hub.runtime?.dispose(n.id);
 		return e;
 	}
 
@@ -378,7 +354,16 @@ export class Lifecycle {
 		let touched = 0;
 		for (const s of found) {
 			const src = this.graph.getSessionSource(s.path);
-			if (!src || (src.updated_at === (s.updatedAt ?? null) && src.messages === s.messages)) continue;
+			if (!src) {
+				// A node's own session, written in herdr or wherever it was opened: its summary is stale now.
+				const own = this.graph.getBySessionFile(s.path);
+				if (own && s.updatedAt && (!own.last_active || own.last_active < s.updatedAt)) {
+					this.graph.updateNode(own.id, { lastActive: s.updatedAt });
+					touched++;
+				}
+				continue;
+			}
+			if (src.updated_at === (s.updatedAt ?? null) && src.messages === s.messages) continue;
 			this.graph.touchSessionSource(s.path, s.updatedAt ?? null, s.messages);
 			const node = this.graph.getNode(src.node_id);
 			// Newer activity makes the node's summary stale, so the next pass includes it.
@@ -491,8 +476,6 @@ export class Lifecycle {
 			const undo: MergeUndo = { loserStatus: loser.status, loserSessionFile: loser.session_file, retired, sources, children, items, grants, briefAdded };
 			return this.graph.addLifecycleEvent({ action: "merge", nodeId: loser.id, otherId: winner.id, reason, undo, auto });
 		});
-		this.hub.runtime?.dispose(loser.id);
-		this.hub.runtime?.dispose(winner.id);
 		return e;
 	}
 
@@ -593,8 +576,6 @@ export class Lifecycle {
 			}
 			this.graph.markUndone(e.id);
 		});
-		this.hub.runtime?.dispose(node.id);
-		if (e.other_id) this.hub.runtime?.dispose(e.other_id);
 		const text = `Undone: ${this.describe(e)}.`;
 		logEvent("lifecycle", { action: "undo", event: e.id, text });
 		this.hub.events.emit("graph_changed", { events: [], text });

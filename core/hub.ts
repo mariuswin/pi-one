@@ -1,24 +1,20 @@
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { GraphStore } from "./graph/store.ts";
-import type { ItemRow, LifecycleEventRow, ModelClass, NewNode, NodeRow } from "./graph/types.ts";
+import type { ItemRow, LifecycleEventRow, NewNode, NodeRow } from "./graph/types.ts";
 import type { Task, TaskOrigin } from "./tasks/types.ts";
 import { hubDir, hubPaths } from "./paths.ts";
 import { loadKinds, type KindTemplate } from "./runtime/kinds.ts";
 import { type ResolvableClass, resolveModelClassFresh } from "./runtime/models.ts";
-import { NodeRuntime } from "./runtime/runtime.ts";
 import { summarizeNode } from "./runtime/summaries.ts";
 import { Lifecycle } from "./lifecycle/lifecycle.ts";
 import { lifecycleTools } from "./lifecycle/tools.ts";
 import { applyImport, type ImportPlan, type ImportResult, readTranscript } from "./import/sessions.ts";
 import { pastSessionTools } from "./import/tools.ts";
-import { ClaudeJobs } from "./claude/jobs.ts";
-import { claudeCodeTool, claudeJobsTool, nodeCreateTool } from "./claude/tools.ts";
-import { privateByPath, tooBroad } from "./policy/access.ts";
-import { logEvent } from "./log.ts";
+import { privateByPath } from "./policy/access.ts";
 import { BD_VERSION, BdClient, BdMissingError } from "./tasks/bd.ts";
 import { TaskService } from "./tasks/service.ts";
 import { isDraft } from "./tasks/standard.ts";
@@ -26,10 +22,10 @@ import { defaultMailDeps, type MailDeps } from "./mail/mail.ts";
 import { mailTools } from "./mail/tools.ts";
 import { TaskViews } from "./tasks/views.ts";
 import { taskTools } from "./tasks/tools.ts";
-import { phase2Stubs, rememberTool } from "./tools.ts";
-import { Herdr, type HcRunner } from "./herdr.ts";
+import { rememberTool } from "./tools.ts";
+import { Herdr, type HcRunner, noHerdr } from "./herdr.ts";
 import { NodeSessions } from "./node-sessions.ts";
-import { sessionTools } from "./session-tools.ts";
+import { nodeCreateTool, sessionTools } from "./session-tools.ts";
 
 export interface ReadyTaskInfo {
 	id: string;
@@ -58,22 +54,20 @@ export interface HubOptions {
 	 * (tests must never read the user's real sessions); the extension passes pi's and Claude Code's.
 	 */
 	discoverDirs?: { pi: string; claude: string };
-	/** herdr-core (`hc`) for running node sessions; tests pass a fake. Default: the real one. */
+	/**
+	 * herdr-core (`hc`) for running node sessions. Unset: no herdr (node_send and session_open say so,
+	 * the sweep closes nothing), so tests never touch the user's real terminals; the extension passes
+	 * the real one, tests a fake.
+	 */
 	herdr?: HcRunner;
 	/** The pi command line that node sessions start with in herdr (default ["pi"]). */
 	piArgv?: string[];
 	/** notmuch and emacsclient for the mail tools; tests pass fixtures. Default: the real ones. */
 	mail?: MailDeps;
-	/** Creates the ModelRuntime shared by node sessions and summaries. */
+	/** Creates the ModelRuntime for summaries and briefings (node sessions run in herdr, not here). */
 	modelRuntime: () => Promise<ModelRuntime>;
 	/** The model currently selected in pi (fallback for unconfigured model classes). */
 	fallbackModel: () => Model<any> | undefined;
-	/** True for extension paths that must not load in node sessions. */
-	isHubExtension: (path: string) => boolean;
-	/** Whether this process hosts node sessions (hub mode) or only serves tools (node mode). */
-	withRuntime: boolean;
-	/** Tool patterns turned off in every node session (the hub's --no-web; see node-tools.ts). */
-	hubDenyTools?: () => string[];
 	graphPath?: string;
 	/** Overrides for the Beads client (tests). */
 	bd?: { beadsDir?: string; bin?: string; env?: Record<string, string> };
@@ -87,13 +81,10 @@ export class Hub {
 	readonly graph: GraphStore;
 	readonly events = new EventEmitter<HubEvents>();
 	readonly kinds: Map<string, KindTemplate>;
-	readonly runtime: NodeRuntime | undefined;
 	/** Markdown task lists; started by the hub extension in hub mode only. */
 	readonly views: TaskViews;
-	/** Automatic session management: summaries, compaction, same-folder merge. */
+	/** Automatic session management: summaries, discovery, same-folder merge, merging a node's sessions. */
 	readonly lifecycle: Lifecycle;
-	/** Delegations to Claude Code and the other harnesses, running in the background (queued per session, parallel across sessions). */
-	readonly claude: ClaudeJobs;
 	/** Node sessions in herdr: open them, send into them. */
 	readonly sessions: NodeSessions;
 	private modelRuntimePromise: Promise<ModelRuntime> | undefined;
@@ -109,16 +100,13 @@ export class Hub {
 		this.graph = new GraphStore(opts.graphPath ?? hubPaths.graph());
 		this.kinds = opts.kinds ?? loadKinds();
 		this.lifecycle = new Lifecycle(this);
-		this.claude = new ClaudeJobs(this);
-		this.sessions = new NodeSessions(this.graph, new Herdr(opts.herdr), { sessionDir: opts.sessionDir, piArgv: opts.piArgv });
+		this.sessions = new NodeSessions(this.graph, new Herdr(opts.herdr ?? noHerdr), { sessionDir: opts.sessionDir, piArgv: opts.piArgv });
 		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
 		this.addToolProvider((owner) => pastSessionTools(this, owner));
 		// Mail only where the model is the trusted one: the hub and private nodes (see core/mail/tools.ts).
 		this.addToolProvider((owner) => (owner && !this.graph.isPrivate(owner.id) ? [] : mailTools(() => this.opts.mail ?? (this.mailDeps ??= defaultMailDeps()))));
-		// Hub-only tools: act on the graph and delegate to Claude Code.
-		this.addToolProvider((owner) =>
-			owner ? [] : [nodeCreateTool(this), claudeCodeTool(this), claudeJobsTool(this), ...lifecycleTools(this), ...sessionTools(this)],
-		);
+		// Hub-only tools: act on the graph, open and talk to node sessions.
+		this.addToolProvider((owner) => (owner ? [] : [nodeCreateTool(this), ...lifecycleTools(this), ...sessionTools(this)]));
 		this.views = new TaskViews(this.graph, () => this.tasks());
 		this.readyTasks = async () => {
 			try {
@@ -128,22 +116,6 @@ export class Hub {
 				return { tasks: [], note: e instanceof BdMissingError ? "(Beads/bd not installed: tasks disabled)" : `(tasks unavailable: ${(e as Error).message.split("\n")[0]})` };
 			}
 		};
-		if (opts.withRuntime) {
-			this.runtime = new NodeRuntime({
-				graph: this.graph,
-				kinds: this.kinds,
-				agentDir: opts.agentDir,
-				sessionDir: opts.sessionDir,
-				modelRuntime: () => this.modelRuntime(),
-				fallbackModel: opts.fallbackModel,
-				isHubExtension: opts.isHubExtension,
-				hubDenyTools: opts.hubDenyTools,
-				sharedTools: (node) => this.sharedTools(node),
-				nodeContext: (node) => this.nodeContext(node),
-				askWrite: (node, path) => this.approveWrite(node, path),
-				onTurnEnd: (node) => this.lifecycle.afterTurn(node),
-			});
-		}
 	}
 
 	private tasksPromise: Promise<TaskService> | undefined;
@@ -191,7 +163,7 @@ export class Hub {
 
 	/** Tools available in every node (and in the hub with an explicit `node` argument). */
 	sharedTools(owner: NodeRow | undefined): ToolDefinition[] {
-		return [rememberTool(this, owner), ...this.toolProviders.flatMap((p) => p(owner)), ...phase2Stubs()];
+		return [rememberTool(this, owner), ...this.toolProviders.flatMap((p) => p(owner))];
 	}
 
 	/** Creates a node. Non-coding nodes without cwd get a private workspace directory. */
@@ -230,47 +202,28 @@ export class Hub {
 		return resolveModelClassFresh(cls, mr, this.opts.fallbackModel());
 	}
 
-	/** Regenerates L0 and L1 of a node with the `cheap` model class (`private` for private nodes). */
+	/**
+	 * Regenerates L0 and L1 of a node with the `cheap` model class (`private` for private nodes), from
+	 * the end of its own session file and of sessions in its folder written since the last summary.
+	 */
 	async summarize(nodeId: string, signal?: AbortSignal): Promise<NodeRow> {
-		if (!this.runtime) throw new Error("Summaries need the hub runtime.");
 		const node = this.graph.requireNode(nodeId);
 		// Taken before the model call: a turn that ends meanwhile leaves the summary stale.
 		const startedAt = new Date().toISOString();
-		const session = await this.runtime.openNode(nodeId);
-		// Private nodes are summarized by the trusted `private` model, never by `cheap`.
 		const cls = this.graph.isPrivate(node.id) ? "private" : "cheap";
 		const { model, fallback } = await this.resolveModel(cls);
 		if (!model) throw new Error(`No model for class "${cls}"${fallback ? ` (${fallback})` : ""}.`);
-		// Work done outside the hub since the last summary (Claude Code, other pi sessions in its folder,
-		// found by the discovery pass) belongs in it too: the newest three, their latest part.
 		const outside = this.graph
 			.sessionSources(node.id)
 			.filter((src) => src.path !== node.session_file && src.updated_at && (!node.summary_at || src.updated_at > node.summary_at))
 			.slice(0, 3)
 			.reverse()
-			.flatMap((src) => readTranscript(src.path, src.tool).slice(-40).map((l) => ({ role: l.role, content: l.text })));
-		const s = await summarizeNode(await this.modelRuntime(), model, node, [...outside, ...session.messages] as never, signal);
+			.flatMap((src) => readTranscript(src.path, src.tool).slice(-40));
+		const own = node.session_file ? readTranscript(node.session_file, "pi").slice(-120) : [];
+		const messages = [...outside, ...own].map((l) => ({ role: l.role, content: l.text }));
+		if (!messages.length) return node;
+		const s = await summarizeNode(await this.modelRuntime(), model, node, messages as never, signal);
 		return this.graph.updateNode(nodeId, { summaryL0: s.l0, summaryL1: s.l1, summaryAt: startedAt });
-	}
-
-	/** Set by the UI: asks the user whether a node may write outside its folder. */
-	approver: ((node: NodeRow, folder: string) => Promise<boolean>) | undefined;
-
-	/** A yes is remembered as a read-write grant on the project folder (nearest folder with .git, else the file's folder). */
-	async approveWrite(node: NodeRow, path: string): Promise<string | undefined> {
-		if (!this.approver) return undefined;
-		let folder = existsSync(path) && statSync(path).isDirectory() ? path : dirname(path);
-		for (let d = folder; d !== dirname(d) && !tooBroad(d); d = dirname(d)) {
-			if (existsSync(join(d, ".git"))) {
-				folder = d;
-				break;
-			}
-		}
-		if (tooBroad(folder)) return undefined;
-		const ok = await this.approver(node, folder);
-		if (ok) this.graph.grantPath(node.id, folder, "rw");
-		logEvent("routing", { action: "write_approval", node: node.slug, folder, ok });
-		return ok ? folder : undefined;
 	}
 
 	/** Creates the nodes of an import plan. Imported session files are only read, never changed. */
@@ -293,8 +246,6 @@ export class Hub {
 
 	dispose(): Promise<void> | void {
 		this.views.stop();
-		this.claude.dispose();
-		const done = this.runtime?.disposeAll();
-		return Promise.resolve(done).finally(() => this.graph.close());
+		this.graph.close();
 	}
 }

@@ -2,9 +2,8 @@
  * Notes for a node: left by the hub (node_note) or the user (pi-one-admin note), delivered into the
  * node's session at its next turn, once.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { main } from "../bin/pi-one-admin.ts";
 import { GraphStore } from "../core/graph/store.ts";
@@ -19,8 +18,6 @@ async function setup() {
 	const hub = new Hub({
 		modelRuntime: async () => modelRuntime,
 		fallbackModel: () => modelRuntime.getModel("faux", "strong-1"),
-		isHubExtension: () => false,
-		withRuntime: true,
 		graphPath: ":memory:",
 		agentDir: l.agent,
 		sessionDir: l.sessions,
@@ -30,34 +27,23 @@ async function setup() {
 }
 
 describe("notes for a node", () => {
-	it("are delivered at the node's next turn, once, and stay in its session", async () => {
-		const { faux, hub } = await setup();
+	it("node_note leaves one from the hub; the node gets all pending notes in order, once", async () => {
+		const { hub } = await setup();
 		const n = hub.createNode({ kind: "general", title: "Blog" });
-		addNote(hub.graph, n.id, "hub", "The DrivAer study is in ~/study; CP0 won.");
+		const tool = hub.sharedTools(undefined).find((t) => t.name === "node_note")!;
+		const r = await tool.execute("1", { slug: n.slug, text: "The DrivAer study is in ~/study; CP0 won." } as never, undefined, undefined, {} as never);
+		expect((r.content[0] as { text: string }).text).toMatch(/1 pending/);
 		addNote(hub.graph, n.id, "user", "Second note.");
-		expect(hub.graph.pendingNodeNotes(n.id)).toHaveLength(2);
-
-		const seen: string[] = [];
-		const capture = (reply: string) => (ctx: { messages: unknown[] }) => {
-			seen.push(JSON.stringify(ctx.messages));
-			return fauxAssistantMessage(reply);
-		};
-		faux.setResponses([capture("noted")]);
-		await hub.runtime!.prompt(n.id, "write the intro");
-		expect(seen[0]).toContain("The DrivAer study is in ~/study; CP0 won.");
-		expect(seen[0]).toContain('from=\\"user\\"');
-		expect(seen[0]).toContain("write the intro");
-		expect(hub.graph.pendingNodeNotes(n.id)).toEqual([]);
-
-		// Not sent again as a new note, but still in the session's history.
-		faux.setResponses([capture("ok")]);
-		await hub.runtime!.prompt(n.id, "next");
-		expect(seen[1]!.match(/CP0 won/g)).toHaveLength(1);
-		expect(readFileSync(hub.graph.requireNode(n.id).session_file!, "utf8")).toContain("CP0 won");
+		const t = takeNotes(hub.graph, n.id)!;
+		expect(t.text).toMatch(/Notes left for this node[\s\S]*from="hub"[\s\S]*CP0 won\.[\s\S]*from="user"[\s\S]*Second note\./);
+		t.commit();
+		expect(takeNotes(hub.graph, n.id)).toBeUndefined();
+		// Nodes never get the tool; it is the hub's.
+		expect(hub.sharedTools(n).some((x) => x.name === "node_note")).toBe(false);
 		await hub.dispose();
 	});
 
-	it("stay pending when the turn fails to start, and reject empty or oversized text", async () => {
+	it("stay pending until committed, and reject empty or oversized text", async () => {
 		const { hub } = await setup();
 		const n = hub.createNode({ kind: "general", title: "Topic" });
 		expect(() => addNote(hub.graph, n.id, "hub", "  ")).toThrow(/empty/);

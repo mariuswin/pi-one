@@ -82,8 +82,6 @@ async function setup(hc = fakeHc()) {
 	const hub = new Hub({
 		modelRuntime: async () => modelRuntime,
 		fallbackModel: () => modelRuntime.getModel("faux", "strong-1"),
-		isHubExtension: () => false,
-		withRuntime: false,
 		graphPath: ":memory:",
 		agentDir: l.agent,
 		sessionDir: l.sessions,

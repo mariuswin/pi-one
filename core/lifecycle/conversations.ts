@@ -16,7 +16,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { GraphStore } from "../graph/store.ts";
 import type { NodeRow } from "../graph/types.ts";
 import { readTranscript } from "../import/sessions.ts";
-import { NODE_MARKER } from "../runtime/runtime.ts";
+import { NODE_MARKER } from "../session-marker.ts";
 
 export interface Conversation {
 	tool: "pi" | "claude";

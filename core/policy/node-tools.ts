@@ -40,17 +40,8 @@ export interface NodeToolRules {
 	extensionTools: string[];
 	private: boolean;
 	policy: Pick<PolicyConfig, "nodeDenyTools" | "privateDenyTools">;
-	/** Turned off for all nodes by the hub process (e.g. its --no-web flag). */
+	/** Turned off for all nodes by the caller (unused by pi-one itself; tests). */
 	hubDeny?: string[];
-}
-
-/**
- * What the hub process's own command line turns off for its nodes. Node sessions are created through
- * the SDK, so pi-web never sees the hub's `--no-web`; and pi scopes flags per extension, so the flag
- * can only be read from argv.
- */
-export function hubFlagDenies(argv: readonly string[] = process.argv): string[] {
-	return argv.includes("--no-web") ? [...WEB_TOOLS] : [];
 }
 
 export type DropReason = "kind" | "kind-extension" | "policy" | "hub" | "private" | "not-private";

@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { jumpSessions } from "../bin/pi-one-admin.ts";
 import { Hub } from "../core/hub.ts";
 import { openConversations } from "../core/lifecycle/conversations.ts";
-import { fauxRuntime, tempLayout, writeModels } from "./helpers.ts";
+import { fauxRuntime, giveSession, tempLayout, writeModels } from "./helpers.ts";
 
 const line = (o: unknown) => `${JSON.stringify(o)}\n`;
 const DAY = 86_400_000;
@@ -22,8 +22,6 @@ async function setup(lifecycle: Record<string, unknown> = { auto: false }) {
 	const hub = new Hub({
 		modelRuntime: async () => modelRuntime,
 		fallbackModel: () => modelRuntime.getModel("faux", "strong-1"),
-		isHubExtension: () => false,
-		withRuntime: true,
 		graphPath: ":memory:",
 		agentDir: l.agent,
 		sessionDir: l.sessions,
@@ -115,9 +113,7 @@ describe("merging a node's sessions into one", () => {
 		const repo = join(s.l.work, "repo");
 		mkdirSync(repo, { recursive: true });
 		const n = s.hub.createNode({ kind: "coding", title: "Repo", cwd: repo });
-		s.faux.setResponses([fauxAssistantMessage("pi answer")]);
-		await s.hub.runtime!.prompt(n.id, "pi question");
-		const piFile = s.hub.graph.requireNode(n.id).session_file!;
+		const piFile = giveSession(s.hub, n.id, "pi question", "pi answer");
 		age(piFile, DAY);
 		const c1 = claudeSession(s.ccDir, repo, "c1", "fix the parser");
 		const c2 = claudeSession(s.ccDir, repo, "c2", "add tests", 2 * DAY);
@@ -149,18 +145,6 @@ describe("merging a node's sessions into one", () => {
 		const jumps = jumpSessions(hub.graph).filter((j) => j.node === n.slug);
 		expect(jumps.map((j) => [j.tool, j.path])).toEqual([["pi", node.session_file]]);
 		expect(jumpSessions(hub.graph, { all: true }).filter((j) => j.node === n.slug)).toHaveLength(3);
-
-		// The next turn continues in the merged session, with the briefing in its context.
-		let ctx2 = "";
-		faux.setResponses([
-			(ctx) => {
-				ctx2 = JSON.stringify(ctx.messages);
-				return fauxAssistantMessage("continuing");
-			},
-		]);
-		expect((await hub.runtime!.prompt(n.id, "go on")).text).toBe("continuing");
-		expect(ctx2).toContain("BRIEFING: parser fixed");
-		expect(hub.graph.requireNode(n.id).session_file).toBe(node.session_file);
 
 		// A merged Claude Code session continued later is offered again.
 		writeFileSync(c1, readFileSync(c1, "utf8"));

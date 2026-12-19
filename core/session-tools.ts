@@ -1,11 +1,15 @@
 /**
- * The hub's tools for node sessions in herdr: open one for the user (desktop or phone), and send
- * one a message and use the reply.
+ * The hub's tools for nodes: create one, open its session in herdr for the user (desktop or phone),
+ * send it a message and use the reply, leave it a note for later.
  */
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Hub } from "./hub.ts";
 import { HerdrMissingError } from "./herdr.ts";
+import { addNote } from "./notes.ts";
 import { ok, ToolRuleError } from "./tools.ts";
 
 export function sessionTools(hub: Hub): ToolDefinition[] {
@@ -59,5 +63,60 @@ export function sessionTools(hub: Hub): ToolDefinition[] {
 			}
 		},
 	};
-	return [open, send];
+	const note: ToolDefinition = {
+		name: "node_note",
+		label: "Leave a note",
+		description:
+			"Leave a note for a node without running it: the note waits until the node's session runs its next turn " +
+			"(the user working in it, or a node_send) and then becomes part of that session. Use it to pass on knowledge " +
+			"one node needs from elsewhere (a study, a decision, results in another folder): say what it is, where the " +
+			"files are, the key results, and what it means for this node. Point to files rather than pasting them. " +
+			"Never put content from a private node into a note for a node that is not private.",
+		promptSnippet: "Leave knowledge for a node; it is delivered at the node's next turn",
+		parameters: Type.Object({
+			slug: Type.String({ description: "Node slug" }),
+			text: Type.String({ description: "The note, self-contained" }),
+		}),
+		async execute(_id, params) {
+			const p = params as { slug: string; text: string };
+			const node = hub.graph.assertFocusable(hub.graph.requireSlug(p.slug).id);
+			const n = addNote(hub.graph, node.id, "hub", p.text);
+			const pending = hub.graph.pendingNodeNotes(node.id).length;
+			return ok(`Note ${n.id} for ${node.slug} is waiting (${pending} pending); it is delivered at the node's next turn.`);
+		},
+	};
+	return [open, send, note];
+}
+
+/** Hub tool: a node for a project folder, an area or a topic. */
+export function nodeCreateTool(hub: Hub): ToolDefinition {
+	return {
+		name: "node_create",
+		label: "Create node",
+		description:
+			"Create a node: a separate pi session with its own context, for a project folder, an area or a topic. " +
+			"Use it when the user starts work that does not fit an existing node. Returns the slug.",
+		promptSnippet: "Create a node (project, area, topic)",
+		parameters: Type.Object({
+			title: Type.String(),
+			kind: Type.Optional(Type.String({ description: `One of: ${[...hub.kinds.keys()].join(", ")} (default: coding with a git folder, else general)` })),
+			cwd: Type.Optional(Type.String({ description: "Folder the node works in (~ allowed). Without it the node gets its own workspace." })),
+			parent: Type.Optional(Type.String({ description: "Slug of the parent node" })),
+			private: Type.Optional(Type.Boolean({ description: "Run only on the private model. Default: from the folder (policy)." })),
+		}),
+		async execute(_id, params) {
+			const p = params as { title: string; kind?: string; cwd?: string; parent?: string; private?: boolean };
+			const cwd = p.cwd?.replace(/^~(?=$|\/)/, homedir());
+			if (cwd && !existsSync(cwd)) throw new ToolRuleError("folder-missing", `Folder ${cwd} does not exist.`);
+			const existing = cwd ? hub.graph.nodeByCwd(cwd) : undefined;
+			if (existing) return ok(`A node for ${cwd} exists already: ${existing.slug}.`, { slug: existing.slug });
+			// An archived node of the folder comes back instead of a duplicate.
+			const archived = cwd ? hub.graph.listNodes({ status: "archived" }).find((n) => n.cwd === resolve(cwd) && !n.merged_into) : undefined;
+			if (archived) return ok(`${hub.lifecycle.restore(archived)} It is the node for ${cwd}.`, { slug: archived.slug });
+			const kind = p.kind ?? (cwd && existsSync(join(cwd, ".git")) ? "coding" : "general");
+			const parent = p.parent ? hub.graph.requireSlug(p.parent) : undefined;
+			const n = hub.createNode({ kind, title: p.title, cwd: cwd ?? null, parentId: parent?.id, private: p.private });
+			return ok(`Created node ${n.slug} (${n.kind}${hub.graph.isPrivate(n.id) ? ", private" : ""}${n.cwd ? ` in ${n.cwd}` : ""}).`, { slug: n.slug });
+		},
+	};
 }

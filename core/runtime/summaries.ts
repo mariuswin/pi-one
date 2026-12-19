@@ -11,11 +11,6 @@ export interface Summary {
 	l1: string;
 }
 
-const BRIEF = `You hand a long work session over to a fresh session of the same assistant. The old conversation
-stays readable, but the new session starts only with your briefing. Write it in plain text, at most 400 words:
-goal, current state, decisions and their reasons, files or places involved, open next steps, preferences of the
-user you noticed. Only facts from the transcript. No secrets, keys or credentials.`;
-
 const SYSTEM = `You write summaries of a work session for an index of many sessions.
 Reply with JSON only: {"l0": "...", "l1": "..."}.
 l0: one sentence (max 25 words) saying what this session is about and its current state.
@@ -111,27 +106,4 @@ export async function writeMergeBrief(completer: Completer, model: Model<Api>, n
 	const text = res.content.map((c) => (c.type === "text" ? c.text : "")).join("").trim();
 	if (!text) throw new Error("brief model returned no text");
 	return text.slice(0, 8000);
-}
-
-export async function writeBrief(
-	completer: Completer,
-	model: Model<Api>,
-	node: NodeRow,
-	messages: AgentSession["messages"],
-	signal?: AbortSignal,
-): Promise<string> {
-	const transcript = transcriptText(messages, 60_000);
-	if (!transcript) return "";
-	const res = await completer.completeSimple(
-		model,
-		{
-			systemPrompt: BRIEF,
-			messages: [{ role: "user", content: `Session "${node.title}" (kind ${node.kind}).\n\n<transcript>\n${transcript}\n</transcript>`, timestamp: Date.now() }],
-		},
-		{ signal },
-	);
-	if (res.stopReason === "error") throw new Error(res.errorMessage ?? "brief model failed");
-	const text = res.content.map((c) => (c.type === "text" ? c.text : "")).join("").trim();
-	if (!text) throw new Error("brief model returned no text");
-	return text.slice(0, 6000);
 }

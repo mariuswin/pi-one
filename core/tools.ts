@@ -95,33 +95,3 @@ export function looksLikeSecret(text: string): boolean {
 	);
 }
 
-/** Phase 2 interfaces. Present so nodes and prompts can refer to them; they do not act yet. */
-export interface AskNodeRequest {
-	node: string;
-	question: string;
-	level?: "L0" | "L1" | "L2" | "items";
-}
-export interface HandoffRequest {
-	to: string;
-	summary: string;
-	tasks?: string[];
-}
-
-export function phase2Stubs(): ToolDefinition[] {
-	const stub = (name: string, label: string, description: string, parameters: ToolDefinition["parameters"]): ToolDefinition => ({
-		name,
-		label,
-		description: `${description} (Not available yet: planned for phase 2.)`,
-		parameters,
-		defaultActive: false,
-		async execute() {
-			throw new Error(`${name} is planned for phase 2 and not implemented yet.`);
-		},
-	} as ToolDefinition);
-	return [
-		stub("ask_node", "Ask node", "Ask another node a question and get an answer at a chosen detail level.",
-			Type.Object({ node: Type.String(), question: Type.String(), level: Type.Optional(StringEnum(["L0", "L1", "L2", "items"] as const)) })),
-		stub("handoff", "Handoff", "Hand work over to another node with a summary and tasks.",
-			Type.Object({ to: Type.String(), summary: Type.String(), tasks: Type.Optional(Type.Array(Type.String())) })),
-	];
-}

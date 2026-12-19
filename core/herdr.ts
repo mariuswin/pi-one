@@ -22,6 +22,11 @@ export const execHc: HcRunner = (args, opts = {}) =>
 		});
 	});
 
+/** A runner for "no herdr here" (a Hub without the option): every call fails like a missing `hc`. */
+export const noHerdr: HcRunner = async () => {
+	throw new HerdrMissingError();
+};
+
 export class HerdrMissingError extends Error {
 	constructor() {
 		super("herdr-core (hc) is not installed or not on PATH; node sessions cannot be run or opened from here.");

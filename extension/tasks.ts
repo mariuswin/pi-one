@@ -6,12 +6,12 @@ import type { HubState } from "./state.ts";
 
 export function registerTaskCommands(pi: ExtensionAPI, st: HubState, slugCompletions: (prefix: string) => unknown): void {
 	pi.registerCommand("tasks", {
-		description: "Show the task tree of a node (default: the focused node; --all includes closed)",
+		description: "Show the task tree of a node (in a node session: that node; --all includes closed)",
 		getArgumentCompletions: slugCompletions as never,
 		handler: async (args, ctx) => {
 			if (!st.hub) return;
 			const all = args.includes("--all");
-			const slug = args.replace("--all", "").trim() || st.focus?.slug || st.self?.slug;
+			const slug = args.replace("--all", "").trim() || st.self?.slug;
 			try {
 				const svc = await st.hub.tasks();
 				if (slug) {
@@ -51,7 +51,7 @@ export function attachTaskEvents(pi: ExtensionAPI, st: HubState, refresh: () => 
 		const cross = byNode && task.owner && byNode !== task.owner;
 		const text = `${task.id} "${task.title}"${task.owner ? ` (${task.owner})` : ""} is ready now${cross ? `, unblocked by ${byTask} in ${byNode}` : ` (after ${byTask})`}.`;
 		st.ctx?.ui.notify(text, "info");
-		if (cross) showView(pi, "Task ready", [text, task.owner ? `/focus ${task.owner} to work on it.` : ""].filter(Boolean));
+		if (cross) showView(pi, "Task ready", [text, task.owner ? `/open ${task.owner} to work on it.` : ""].filter(Boolean));
 	});
 	hub.events.on("tasks_changed", ({ node }) => {
 		void refresh();

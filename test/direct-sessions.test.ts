@@ -1,17 +1,15 @@
 /**
- * Working in a node's own session (Emacs M-m J): the session holds the node's lock, the hub does
- * not run turns there meanwhile, picks up what was written there, and `pi-one-admin sessions`
- * lists what can be opened.
+ * Working in a node's own session: `pi-one-admin sessions` (Emacs M-m J) lists what can be opened
+ * and who holds it open.
  */
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { jumpSessions } from "../bin/pi-one-admin.ts";
 import { Hub } from "../core/hub.ts";
 import { lockPath, nodeLockName } from "../core/lock.ts";
-import { fauxRuntime, tempLayout } from "./helpers.ts";
+import { fauxRuntime, giveSession, tempLayout } from "./helpers.ts";
 
 async function setup() {
 	const l = tempLayout();
@@ -20,8 +18,6 @@ async function setup() {
 	const hub = new Hub({
 		modelRuntime: async () => modelRuntime,
 		fallbackModel: () => modelRuntime.getModel("faux", "strong-1"),
-		isHubExtension: () => false,
-		withRuntime: true,
 		graphPath: ":memory:",
 		agentDir: l.agent,
 		sessionDir: l.sessions,
@@ -42,52 +38,12 @@ function holdLock(name: string) {
 }
 
 describe("a node's own session, opened directly", () => {
-	it("keeps the hub out while it is open, and the hub continues from what was written there", async () => {
-		const { faux, hub } = await setup();
-		const n = hub.createNode({ kind: "general", title: "Topic" });
-		faux.setResponses([fauxAssistantMessage("first")]);
-		await hub.runtime!.prompt(n.id, "hello");
-		const file = hub.graph.requireNode(n.id).session_file!;
-
-		const release = holdLock(nodeLockName(n.id));
-		try {
-			await expect(hub.runtime!.prompt(n.id, "again")).rejects.toThrow(/working in "topic" directly/);
-			expect(hub.lifecycle.isProtected(n.id)).toBe(true);
-			// Meanwhile the user's session appends to the file …
-			const header = JSON.parse(readFileSync(file, "utf8").split("\n", 1)[0]!) as { id: string };
-			appendFileSync(file, `${JSON.stringify({ type: "session_info", id: "x1", parentId: null, timestamp: new Date().toISOString(), name: "touched" })}\n`);
-			expect(header.id).toBeTruthy();
-		} finally {
-			await release();
-		}
-		// … so the hub's cached session is stale and is reopened from the file for the next turn.
-		const before = await hub.runtime!.openNode(n.id);
-		faux.setResponses([fauxAssistantMessage("second")]);
-		const r = await hub.runtime!.prompt(n.id, "again");
-		expect(r.text).toBe("second");
-		expect(await hub.runtime!.openNode(n.id)).toBe(before);
-		await hub.dispose();
-	});
-
-	it("reopens a cached session that changed on disk", async () => {
-		const { faux, hub } = await setup();
-		const n = hub.createNode({ kind: "general", title: "Topic" });
-		faux.setResponses([fauxAssistantMessage("first")]);
-		await hub.runtime!.prompt(n.id, "hello");
-		const a = await hub.runtime!.openNode(n.id);
-		expect(await hub.runtime!.openNode(n.id)).toBe(a);
-		appendFileSync(hub.graph.requireNode(n.id).session_file!, `${JSON.stringify({ type: "session_info", id: "x2", parentId: null, timestamp: new Date().toISOString(), name: "elsewhere" })}\n`);
-		expect(await hub.runtime!.openNode(n.id)).not.toBe(a);
-		await hub.dispose();
-	});
-
 	it("lists each node's pi session and its Claude Code sessions, newest first, with who has them open", async () => {
-		const { l, faux, hub } = await setup();
+		const { l, hub } = await setup();
 		const repo = join(l.work, "repo");
 		mkdirSync(repo, { recursive: true });
 		const n = hub.createNode({ kind: "coding", title: "Repo", cwd: repo });
-		faux.setResponses([fauxAssistantMessage("hi")]);
-		await hub.runtime!.prompt(n.id, "hello");
+		giveSession(hub, n.id, "hello", "hi");
 		const cc = join(l.work, "cc.jsonl");
 		writeFileSync(cc, "{}\n");
 		hub.graph.addSessionSource({ path: cc, tool: "claude", session_id: "c0ffee00-1111", node_id: n.id, cwd: repo, title: "CC", first_prompt: null, started_at: null, updated_at: null, messages: 2, adopted: 1 });

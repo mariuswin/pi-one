@@ -1,14 +1,15 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { buildHubMap } from "../core/hub-context.ts";
 import { Hub } from "../core/hub.ts";
-import { fauxRuntime, tempLayout, writeModels } from "./helpers.ts";
+import type { HcRunner } from "../core/herdr.ts";
+import { fauxRuntime, giveSession, tempLayout, writeModels } from "./helpers.ts";
 
 const DAY = 86_400_000;
 
-async function setup(lifecycle: Record<string, unknown> = {}) {
+async function setup(lifecycle: Record<string, unknown> = {}, herdr?: HcRunner) {
 	const l = tempLayout();
 	const { faux, modelRuntime } = await fauxRuntime(l.agent);
 	writeModels(l.hub, { cheap: { provider: "faux", model: "other-1" }, private: { provider: "faux", model: "cheap-1" } });
@@ -16,12 +17,11 @@ async function setup(lifecycle: Record<string, unknown> = {}) {
 	const hub = new Hub({
 		modelRuntime: async () => modelRuntime,
 		fallbackModel: () => modelRuntime.getModel("faux", "strong-1"),
-		isHubExtension: () => false,
-		withRuntime: true,
 		graphPath: ":memory:",
 		agentDir: l.agent,
 		sessionDir: l.sessions,
 		bd: { bin: join(l.root, "no-bd") },
+		herdr,
 	});
 	const settle = async () => {
 		await new Promise((r) => setTimeout(r, 20));
@@ -32,27 +32,50 @@ async function setup(lifecycle: Record<string, unknown> = {}) {
 }
 
 describe("automatic session management", () => {
-	it("refreshes summaries after node_send-style turns, and for a focused node only when it is left", async () => {
-		const { faux, hub, settle, summary } = await setup();
+	it("refreshes summaries in the sweep once a node's session was written and has been quiet, also while it is open", async () => {
+		const { faux, hub, summary } = await setup();
 		const n = hub.createNode({ kind: "general", title: "Topic" });
-		faux.setResponses([fauxAssistantMessage("answer"), summary("Fresh summary.")]);
-		await hub.runtime!.prompt(n.id, "question");
-		await settle();
+		giveSession(hub, n.id, "question", "answer");
+		expect(hub.lifecycle.isStale(hub.graph.requireNode(n.id))).toBe(true);
+		// Written just now: it waits for idleMinutes.
+		expect(await hub.lifecycle.sweep()).toEqual([]);
+		expect(hub.graph.requireNode(n.id).summary_l0).toBeNull();
+		// Quiet now, and open in a session (protected): summaries only read the file, so it gets one.
+		hub.graph.updateNode(n.id, { lastActive: new Date(Date.now() - DAY).toISOString() });
+		hub.lifecycle.protect = () => [n.id];
+		faux.setResponses([summary("Fresh summary.")]);
+		await hub.lifecycle.sweep();
 		expect(hub.graph.requireNode(n.id).summary_l0).toBe("Fresh summary.");
 		expect(hub.lifecycle.isStale(hub.graph.requireNode(n.id))).toBe(false);
+		await hub.dispose();
+	});
 
-		// Focused: no background summary per turn …
-		hub.lifecycle.protect = () => [n.id];
-		faux.setResponses([fauxAssistantMessage("more")]);
-		await hub.runtime!.prompt(n.id, "follow-up");
-		await settle();
-		expect(hub.graph.requireNode(n.id).summary_l0).toBe("Fresh summary.");
-		expect(hub.lifecycle.isStale(hub.graph.requireNode(n.id))).toBe(true);
-		// … until the user leaves it.
-		hub.lifecycle.protect = () => [];
-		faux.setResponses([summary("Second summary.")]);
-		await hub.lifecycle.maintainNode(n.id);
-		expect(hub.graph.requireNode(n.id).summary_l0).toBe("Second summary.");
+	it("closes node terminals in herdr that were quiet for closeIdleHours, not busy ones", async () => {
+		const killed: string[] = [];
+		const terminals = [
+			{ address: "t1", state: "live", labels: {} as Record<string, string>, status: { app: "pi", state: "done" } },
+			{ address: "t2", state: "live", labels: {} as Record<string, string>, status: { app: "pi", state: "working" } },
+			{ address: "t3", state: "live", labels: {} as Record<string, string>, status: { app: "pi", state: "idle" } },
+		];
+		const hc = async (raw: string[]) => {
+			const [cmd, , arg] = raw;
+			if (cmd === "ls") return JSON.stringify({ terminals: terminals.map(({ address, state }) => ({ address, state })) });
+			if (cmd === "get") return JSON.stringify(terminals.find((t) => t.address === arg));
+			if (cmd === "kill") {
+				killed.push(raw[1]!);
+				return "";
+			}
+			throw new Error(`unexpected ${raw.join(" ")}`);
+		};
+		const { hub } = await setup({}, hc);
+		const [quiet, busy, fresh] = ["Quiet", "Busy", "Fresh"].map((title) => hub.createNode({ kind: "general", title }));
+		for (const [i, n] of [quiet!, busy!, fresh!].entries()) {
+			const file = giveSession(hub, n.id, "q", "a");
+			terminals[i]!.labels["pi-one-node"] = n.id;
+			if (n !== fresh) utimesSync(file, new Date(Date.now() - DAY), new Date(Date.now() - DAY));
+		}
+		expect(await hub.lifecycle.closeIdleTerminals(Date.now(), 12)).toEqual(["quiet"]);
+		expect(killed).toEqual(["t1"]);
 		await hub.dispose();
 	});
 
@@ -72,14 +95,12 @@ describe("automatic session management", () => {
 	});
 
 	it("merges nodes of the same folder, keeps every session readable, never touches session files, and undoes", async () => {
-		const { l, faux, hub, settle, summary } = await setup();
+		const { l, hub } = await setup();
 		const repo = join(l.work, "repo");
 		mkdirSync(repo, { recursive: true });
 		const a = hub.createNode({ kind: "coding", title: "Repo", cwd: repo });
 		const b = hub.graph.createNode({ kind: "coding", title: "Repo again", cwd: repo });
-		faux.setResponses([fauxAssistantMessage("hi"), summary("Repo work.")]);
-		await hub.runtime!.prompt(a.id, "hello");
-		await settle();
+		giveSession(hub, a.id, "hello", "hi");
 		const fileA = hub.graph.requireNode(a.id).session_file!;
 		const before = readFileSync(fileA, "utf8");
 		hub.graph.addSessionSource({ path: join(l.work, "old.jsonl"), tool: "claude", session_id: "s1", node_id: b.id, cwd: repo, title: "Old", first_prompt: null, started_at: null, updated_at: null, messages: 3, adopted: 1 });
@@ -108,41 +129,6 @@ describe("automatic session management", () => {
 		// An undone merge is not repeated; a private node of the same folder is never merged with a normal one.
 		hub.graph.createNode({ kind: "coding", title: "Private repo", cwd: repo, private: true });
 		expect(await hub.lifecycle.sweep()).toEqual([]);
-		await hub.dispose();
-	});
-
-	it("compacts an oversized session into a fresh one with a brief; the old one stays readable and unchanged", async () => {
-		const { l, faux, hub, settle, summary } = await setup({ compactTokens: 1 });
-		const n = hub.createNode({ kind: "general", title: "Long" });
-		faux.setResponses([fauxAssistantMessage("long answer"), summary("Long work."), fauxAssistantMessage("BRIEF: goal X, next step Y.")]);
-		await hub.runtime!.prompt(n.id, "go");
-		await settle();
-		const [compact] = hub.graph.lifecycleEvents({ nodeId: n.id });
-		expect(compact!.action).toBe("compact");
-		const old = (JSON.parse(compact!.undo) as { sessionFile: string }).sessionFile;
-		const oldContent = readFileSync(old, "utf8");
-		let node = hub.graph.requireNode(n.id);
-		expect([node.session_file, node.tokens, node.brief]).toEqual([null, 0, "BRIEF: goal X, next step Y."]);
-		expect(hub.graph.sessionSources(n.id).map((s) => [s.path, s.adopted])).toEqual([[old, 0]]);
-		const past = hub.sharedTools(node).find((t) => t.name === "past_sessions")!;
-		expect(((await past.execute("1", {}, undefined, undefined, {} as never)).content[0] as { text: string }).text).toMatch(/\[pi\].*Long \(until/);
-
-		// The next turn starts a fresh session that carries the brief.
-		writeFileSync(join(l.hub, "lifecycle.json"), JSON.stringify({ compactTokens: 10_000_000 }));
-		faux.setResponses([fauxAssistantMessage("fresh"), summary("Long work, continued.")]);
-		await hub.runtime!.prompt(n.id, "continue");
-		await settle();
-		node = hub.graph.requireNode(n.id);
-		expect(node.session_file).not.toBe(old);
-		expect(hub.nodeContext(node)).toContain("BRIEF: goal X");
-		expect(readFileSync(old, "utf8")).toBe(oldContent);
-
-		// Undo: the old session is live again, the newer one becomes a past session.
-		const fresh = node.session_file!;
-		hub.lifecycle.undo(compact!.id);
-		node = hub.graph.requireNode(n.id);
-		expect([node.session_file, node.brief]).toEqual([old, null]);
-		expect(hub.graph.sessionSources(n.id).map((s) => s.path)).toEqual([fresh]);
 		await hub.dispose();
 	});
 

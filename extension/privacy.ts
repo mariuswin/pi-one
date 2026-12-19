@@ -3,9 +3,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { planImport, renderPlan, scanClaudeSessions, scanPiSessions } from "../core/import/sessions.ts";
-import { loadPolicy, nodeAccess, real, savePolicy, tooBroad } from "../core/policy/access.ts";
+import { loadPolicy, real, savePolicy } from "../core/policy/access.ts";
 import { writeHubState } from "../core/paths.ts";
-import { findBwrap } from "../core/policy/sandbox.ts";
 import { parseArgs } from "./args.ts";
 import { showView } from "./render.ts";
 import type { HubState } from "./state.ts";
@@ -32,52 +31,6 @@ export function registerPrivacyCommands(pi: ExtensionAPI, st: HubState, slugs: C
 		},
 	});
 
-	pi.registerCommand("grant", {
-		description: "Let a node (and its children) access a path: /grant <slug> <path> [--rw]",
-		getArgumentCompletions: slugs as never,
-		handler: async (args, ctx) => {
-			const hub = hubOnly(ctx);
-			if (!hub) return;
-			const p = parseArgs(args, ["rw"]);
-			const [slug, raw] = p.positional;
-			if (!slug || !raw) return ctx.ui.notify("Usage: /grant <slug> <path> [--rw]", "warning");
-			try {
-				const node = hub.graph.requireSlug(slug);
-				const path = expand(raw);
-				if (!existsSync(path)) return ctx.ui.notify(`${path} does not exist.`, "error");
-				const mode = p.flags.rw ? "rw" : "ro";
-				const external = !hub.graph.isPrivate(node.id);
-				const warn = tooBroad(path) ? `\n${short(path)} is very broad: it contains (almost) all your files.` : "";
-				const who = external ? "This node may run on an external model; what it reads leaves this machine." : "This node is private (trusted model only).";
-				if (!(await ctx.ui.confirm(`Grant ${short(path)}?`, `${node.slug} and its child nodes get ${mode === "rw" ? "read and write" : "read-only"} access.\n${who}${warn}`))) return;
-				hub.graph.grantPath(node.id, path, mode);
-				hub.runtime?.dispose(node.id);
-				ctx.ui.notify(`${node.slug} may now ${mode === "rw" ? "read and write" : "read"} ${short(path)}.`, "info");
-			} catch (e) {
-				ctx.ui.notify((e as Error).message, "error");
-			}
-		},
-	});
-
-	pi.registerCommand("revoke", {
-		description: "Remove a path grant: /revoke <slug> <path>",
-		getArgumentCompletions: slugs as never,
-		handler: async (args, ctx) => {
-			const hub = hubOnly(ctx);
-			if (!hub) return;
-			const [slug, raw] = parseArgs(args).positional;
-			if (!slug || !raw) return ctx.ui.notify("Usage: /revoke <slug> <path>", "warning");
-			try {
-				const node = hub.graph.requireSlug(slug);
-				const done = hub.graph.revokePath(node.id, expand(raw));
-				hub.runtime?.dispose(node.id);
-				ctx.ui.notify(done ? `Revoked ${short(expand(raw))} for ${node.slug}.` : `${node.slug} has no grant for ${short(expand(raw))} (it may come from a parent node).`, done ? "info" : "warning");
-			} catch (e) {
-				ctx.ui.notify((e as Error).message, "error");
-			}
-		},
-	});
-
 	pi.registerCommand("privacy", {
 		description: "Mark a node private (trusted model only) or normal: /privacy <slug> private|normal",
 		getArgumentCompletions: slugs as never,
@@ -95,38 +48,8 @@ export function registerPrivacyCommands(pi: ExtensionAPI, st: HubState, slugs: C
 					if (!ok) return;
 				}
 				hub.graph.updateNode(node.id, { private: level === "private" });
-				hub.runtime?.dispose(node.id);
 				ctx.ui.notify(`${node.slug} is ${level} now${level === "private" ? "; it and its child nodes run only on the private model" : ""}.`, "info");
 				await refresh();
-			} catch (e) {
-				ctx.ui.notify((e as Error).message, "error");
-			}
-		},
-	});
-
-	pi.registerCommand("access", {
-		description: "Show what a node may access and which model class it uses: /access <slug>",
-		getArgumentCompletions: slugs as never,
-		handler: async (args, ctx) => {
-			const hub = hubOnly(ctx);
-			if (!hub) return;
-			const slug = args.trim() || st.focus?.slug;
-			if (!slug) return ctx.ui.notify("Usage: /access <slug>", "warning");
-			try {
-				const node = hub.graph.requireSlug(slug);
-				const { policy, error } = loadPolicy();
-				const a = nodeAccess(hub.graph, node, policy);
-				const priv = hub.graph.isPrivate(node.id);
-				const sandbox = policy.sandbox === "off" ? "off (policy.json)" : findBwrap() ? "bwrap" : "unavailable: bash is refused";
-				showView(pi, `Access · ${node.slug}`, [
-					`privacy: ${priv ? "private (model class: private)" : `normal (model class: ${node.model_class})`}`,
-					`sandbox: ${sandbox}`,
-					`folder:  ${short(a.root)}`,
-					`read+write: ${a.rw.map(short).join(", ")}`,
-					`read only:  ${a.ro.map(short).join(", ") || "-"}`,
-					`hidden everywhere: ${a.deny.join(" ")}`,
-					...(error ? [`warning: ${error}`] : []),
-				]);
 			} catch (e) {
 				ctx.ui.notify((e as Error).message, "error");
 			}
@@ -185,7 +108,7 @@ export async function runOnboarding(pi: ExtensionAPI, st: HubState, ctx: Extensi
 	const found = [...(opts.pi ? scanPiSessions() : []), ...(opts.claude ? scanClaudeSessions() : [])];
 	const plan = planImport(hub.graph, found);
 	if (!plan.projects.length) {
-		showView(pi, "Setup done", ["No sessions to import. Create a node with /node <title> --cwd <folder>, or ask the hub which node fits.", ...renderPlan(plan)]);
+		showView(pi, "Setup done", ["No sessions to import. Ask the hub to create a node for a folder, or /node <title> --cwd <folder>.", ...renderPlan(plan)]);
 		return;
 	}
 	showView(pi, `Import · ${plan.projects.length} projects`, [
@@ -209,5 +132,5 @@ export async function runOnboarding(pi: ExtensionAPI, st: HubState, ctx: Extensi
 			ctx.ui.notify(`${n.slug}: ${(e as Error).message}`, "warning");
 		}
 	}
-	showView(pi, "Setup done", ["Your projects are nodes now. /graph shows the tree, /focus <slug> talks to one; without focus the hub answers."]);
+	showView(pi, "Setup done", ["Your projects are nodes now. /graph shows the tree; ask the hub about any of them, or /open <slug> to work in one (in herdr)."]);
 }
