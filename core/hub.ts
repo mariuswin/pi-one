@@ -27,6 +27,9 @@ import { mailTools } from "./mail/tools.ts";
 import { TaskViews } from "./tasks/views.ts";
 import { taskTools } from "./tasks/tools.ts";
 import { phase2Stubs, rememberTool } from "./tools.ts";
+import { Herdr, type HcRunner } from "./herdr.ts";
+import { NodeSessions } from "./node-sessions.ts";
+import { sessionTools } from "./session-tools.ts";
 
 export interface ReadyTaskInfo {
 	id: string;
@@ -55,6 +58,10 @@ export interface HubOptions {
 	 * (tests must never read the user's real sessions); the extension passes pi's and Claude Code's.
 	 */
 	discoverDirs?: { pi: string; claude: string };
+	/** herdr-core (`hc`) for running node sessions; tests pass a fake. Default: the real one. */
+	herdr?: HcRunner;
+	/** The pi command line that node sessions start with in herdr (default ["pi"]). */
+	piArgv?: string[];
 	/** notmuch and emacsclient for the mail tools; tests pass fixtures. Default: the real ones. */
 	mail?: MailDeps;
 	/** Creates the ModelRuntime shared by node sessions and summaries. */
@@ -87,6 +94,8 @@ export class Hub {
 	readonly lifecycle: Lifecycle;
 	/** Delegations to Claude Code and the other harnesses, running in the background (queued per session, parallel across sessions). */
 	readonly claude: ClaudeJobs;
+	/** Node sessions in herdr: open them, send into them. */
+	readonly sessions: NodeSessions;
 	private modelRuntimePromise: Promise<ModelRuntime> | undefined;
 	/** Extra shared-tool providers (tasks, past sessions) registered by later modules. */
 	private mailDeps: MailDeps | undefined;
@@ -101,13 +110,14 @@ export class Hub {
 		this.kinds = opts.kinds ?? loadKinds();
 		this.lifecycle = new Lifecycle(this);
 		this.claude = new ClaudeJobs(this);
+		this.sessions = new NodeSessions(this.graph, new Herdr(opts.herdr), { sessionDir: opts.sessionDir, piArgv: opts.piArgv });
 		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
 		this.addToolProvider((owner) => pastSessionTools(this, owner));
 		// Mail only where the model is the trusted one: the hub and private nodes (see core/mail/tools.ts).
 		this.addToolProvider((owner) => (owner && !this.graph.isPrivate(owner.id) ? [] : mailTools(() => this.opts.mail ?? (this.mailDeps ??= defaultMailDeps()))));
 		// Hub-only tools: act on the graph and delegate to Claude Code.
 		this.addToolProvider((owner) =>
-			owner ? [] : [nodeCreateTool(this), claudeCodeTool(this), claudeJobsTool(this), ...lifecycleTools(this)],
+			owner ? [] : [nodeCreateTool(this), claudeCodeTool(this), claudeJobsTool(this), ...lifecycleTools(this), ...sessionTools(this)],
 		);
 		this.views = new TaskViews(this.graph, () => this.tasks());
 		this.readyTasks = async () => {

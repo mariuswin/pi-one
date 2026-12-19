@@ -17,6 +17,7 @@ import { pathToFileURL } from "node:url";
 import { GraphStore } from "../core/graph/store.ts";
 import type { LifecycleEventRow, NodeNoteRow, NodeRow } from "../core/graph/types.ts";
 import { addNote } from "../core/notes.ts";
+import { NodeSessions } from "../core/node-sessions.ts";
 import type { ModelClass } from "../core/graph/types.ts";
 import {
 	checkRename,
@@ -77,6 +78,8 @@ const USAGE = `pi-one-admin — graph repairs (recorded, undoable)
   sessions [--json] [--all]             the sessions you can jump into: each node's own pi session
                                         and its Claude Code sessions, newest first (M-m J in Emacs);
                                         --all includes archived nodes and merged sessions
+  open <slug> [--json]                  open the node's pi session in herdr (started if not running; a node
+                                        without a session gets one), for the herdr app or hc attach
   note (<slug> | --hub) (--text T | --file F) [--from NAME]
                                         leave a note for a node (or the hub session): it becomes part of
                                         that session at its next turn (a session you open, or a hub turn)
@@ -318,6 +321,20 @@ export async function main(
 				const list = jumpSessions(g, { all: f.has("all") });
 				if (f.has("json")) io.out(JSON.stringify(list, null, 2));
 				else for (const j of list) io.out(`${j.node.padEnd(24)} ${j.tool.padEnd(6)} ${j.id.slice(0, 8)}  ${(j.updated ?? "").slice(0, 16).replace("T", " ")}${j.open ? `  (open: ${j.open})` : ""}  ${j.cwd}`);
+				return 0;
+			}
+			case "open": {
+				const [slug] = want(f.positional, 1, "open <slug> [--json]");
+				const node = g.getBySlug(slug!);
+				if (!node) throw new RepairError(`No node with slug "${slug}".`);
+				let o;
+				try {
+					o = await new NodeSessions(g).open(node);
+				} catch (e) {
+					throw new RepairError((e as Error).message);
+				}
+				if (f.has("json")) io.out(JSON.stringify({ node: node.slug, name: o.name, terminal: o.terminal.address, started: o.started, session: o.sessionFile }));
+				else io.out(`${node.slug} ${o.started ? "started" : "is running"} in herdr as ${o.name} (${o.terminal.address}). Attach: hc attach ${o.name}`);
 				return 0;
 			}
 			case "note": {

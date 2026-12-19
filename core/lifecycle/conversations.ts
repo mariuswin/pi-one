@@ -88,22 +88,31 @@ export function conversationsText(convs: Conversation[], maxChars = 60_000): str
  * right away (pi writes one only once a conversation exists).
  */
 export function seedNodeSession(node: NodeRow, brief: string, merged: Conversation[], sessionDir?: string): string {
+	const list = merged.map((c) => `- ${c.tool === "pi" ? "pi" : "Claude Code"} ${c.id.slice(0, 8)}${c.title ? ` "${c.title}"` : ""}, last active ${(c.updated ?? "?").slice(0, 10)}`);
+	return seedSession(
+		node,
+		`pi-one merged the earlier conversations of "${node.title}" into this session. Briefing:\n\n${brief}\n\nMerged (readable with past_sessions):\n${list.join("\n")}`,
+		"Understood. I continue from this briefing; the earlier conversations stay readable with past_sessions.",
+		sessionDir,
+	);
+}
+
+/** A first session for a node that has none yet (opening it in herdr needs a file to point pi at). */
+export function seedFreshSession(node: NodeRow, sessionDir?: string): string {
+	const summary = node.summary_l1 ? `\n\nWhat the hub knows about it so far: ${node.summary_l1}` : "";
+	return seedSession(node, `pi-one opened this as the own session of "${node.title}" (folder ${node.cwd ?? "none"}).${summary}`, "Ready.", sessionDir);
+}
+
+/** A node session file with the node marker and one exchange (user text, a fixed acknowledgement). */
+export function seedSession(node: NodeRow, userText: string, ack: string, sessionDir?: string): string {
 	const sm = SessionManager.create(node.cwd ?? homedir(), sessionDir);
 	sm.appendCustomEntry(NODE_MARKER, { nodeId: node.id, slug: node.slug, kind: node.kind });
 	sm.appendSessionInfo(`[hub] ${node.title}`);
-	const list = merged.map((c) => `- ${c.tool === "pi" ? "pi" : "Claude Code"} ${c.id.slice(0, 8)}${c.title ? ` "${c.title}"` : ""}, last active ${(c.updated ?? "?").slice(0, 10)}`);
 	const now = Date.now();
-	sm.appendMessage({
-		role: "user",
-		content: [{
-			type: "text",
-			text: `pi-one merged the earlier conversations of "${node.title}" into this session. Briefing:\n\n${brief}\n\nMerged (readable with past_sessions):\n${list.join("\n")}`,
-		}],
-		timestamp: now,
-	});
+	sm.appendMessage({ role: "user", content: [{ type: "text", text: userText }], timestamp: now });
 	sm.appendMessage({
 		role: "assistant",
-		content: [{ type: "text", text: "Understood. I continue from this briefing; the earlier conversations stay readable with past_sessions." }],
+		content: [{ type: "text", text: ack }],
 		api: "pi-one",
 		provider: "pi-one",
 		model: "handover",
