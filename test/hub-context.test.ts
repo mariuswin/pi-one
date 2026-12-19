@@ -21,7 +21,7 @@ describe("hub map", () => {
 		const old = g.createNode({ kind: "general", title: "Old" });
 		g.archive(old.id);
 		expect(renderTree(g, { open: new Set([app.id]) })).toEqual(["- work [area]: Work", "  ▶ app [coding]: App — Refactoring auth."]);
-		const map = buildHubMap({ graph: g, open: new Set([app.id]), ready: [{ id: "hub-1", title: "Ship", owner: "app" }] });
+		const map = buildHubMap({ graph: g, open: new Set([app.id]), ready: [{ id: "hub-1", title: "Ship", owner: "app", draft: false }] });
 		expect(map).toContain("## Nodes (▶ = session running in herdr)");
 		expect(map).toContain("▶ app [coding]");
 		expect(map).toContain("- hub-1 Ship @app");

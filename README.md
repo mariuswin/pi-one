@@ -25,9 +25,10 @@ context and tools; the hub keeps a one-line summary of each of them.
 - **Lets you jump in.** The hub opens a node's session in herdr (`session_open`, `/open <slug>`);
   herdr lists it on your phone, and in Emacs `M-m J` opens it too. What you do there shows up in
   the node's summary the hub sees.
-- **Shares tasks across projects.** Tasks live in one [Beads](https://github.com/gastownhall/beads)
-  database for all nodes, so the hub can tell you what is ready anywhere, and a finished task in
-  one project unblocks the ones that wait for it in another.
+- **Shares tasks across projects.** Tasks are org files, one per node
+  (`~/.pi/hub/tasks/<slug>.org`), that you edit in Emacs and the agents edit too. Ids are unique
+  across files, so a task in one project can wait for one in another, and the hub shows what is
+  ready anywhere.
 - **Creates sessions when needed.** Work that fits no node gets a new one; a folder that already
   has a node reuses it instead of creating a duplicate.
 - **Keeps summaries current.** When a node's session has changed and been quiet for a while, a
@@ -63,9 +64,7 @@ Linux or macOS, Node ≥ 22.19, pi 1.8.0:
 pi install git:github.com/mariuswin/pi-one
 ```
 
-Optional: [Beads](https://github.com/gastownhall/beads) `bd` 1.4.0 for tasks
-(`npm install -g @beads/bd@1.4.0`, `brew install beads`, or on Nix
-`nix profile install github:mariuswin/pi-one#bd`), and `ripgrep`. To run node sessions, the hub
+Optional: `ripgrep`. To run node sessions, the hub
 needs herdr's `hc` on `PATH`; without it everything else works and you open sessions yourself.
 
 ## Start
@@ -140,13 +139,12 @@ Without it, everything uses the model selected in pi.
 
 ## More
 
-- [docs/architecture.md](docs/architecture.md): commands and tools, tasks with Beads and the
-  Markdown view, privacy details, files, data model, development.
-- [docs/api-notes.md](docs/api-notes.md): what we learned about pi and Beads.
+- [docs/architecture.md](docs/architecture.md): commands and tools, the org task files, privacy details, files, data model, development.
+- [docs/api-notes.md](docs/api-notes.md): what we learned about pi.
 
 ## Roadmap
 
-- **Next:** org-mode task files instead of Beads; a `with_secret` tool (keys from your keystore go straight into a command, the model
+- **Next:** the org-tasks skill (format and CLI in their own repository); a `with_secret` tool (keys from your keystore go straight into a command, the model
   only sees names) and GitHub tools on top of it; moving open tasks along when nodes merge.
 - **Later:** a daemon for laptop and server, Telegram, e-mail, scheduled jobs.
 

@@ -25,7 +25,6 @@ async function setup(lifecycle: Record<string, unknown> = { auto: false }) {
 		graphPath: ":memory:",
 		agentDir: l.agent,
 		sessionDir: l.sessions,
-		bd: { bin: join(l.root, "no-bd") },
 	});
 	const piDir = join(l.root, "pi-sessions");
 	const ccDir = join(l.root, "claude-projects");

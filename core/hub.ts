@@ -5,7 +5,6 @@ import type { Model } from "@earendil-works/pi-ai";
 import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { GraphStore } from "./graph/store.ts";
 import type { ItemRow, LifecycleEventRow, NewNode, NodeRow } from "./graph/types.ts";
-import type { Task, TaskOrigin } from "./tasks/types.ts";
 import { hubDir, hubPaths } from "./paths.ts";
 import { loadKinds, type KindTemplate } from "./runtime/kinds.ts";
 import { type ResolvableClass, resolveModelClassFresh } from "./runtime/models.ts";
@@ -15,33 +14,16 @@ import { lifecycleTools } from "./lifecycle/tools.ts";
 import { applyImport, type ImportPlan, type ImportResult, readTranscript } from "./import/sessions.ts";
 import { pastSessionTools } from "./import/tools.ts";
 import { privateByPath } from "./policy/access.ts";
-import { BD_VERSION, BdClient, BdMissingError } from "./tasks/bd.ts";
-import { TaskService } from "./tasks/service.ts";
-import { isDraft } from "./tasks/standard.ts";
 import { defaultMailDeps, type MailDeps } from "./mail/mail.ts";
 import { mailTools } from "./mail/tools.ts";
-import { TaskViews } from "./tasks/views.ts";
-import { taskTools } from "./tasks/tools.ts";
 import { rememberTool } from "./tools.ts";
+import { taskFile } from "./org-tasks.ts";
 import { Herdr, type HcRunner, noHerdr } from "./herdr.ts";
 import { NodeSessions } from "./node-sessions.ts";
 import { nodeCreateTool, sessionTools } from "./session-tools.ts";
 
-export interface ReadyTaskInfo {
-	id: string;
-	title: string;
-	owner?: string;
-	due?: string;
-	/** No goal or done-when checks yet (core/tasks/standard.ts). */
-	draft?: boolean;
-}
-
 /** Events emitted by the hub core. UIs and the future daemon subscribe to them. */
 export interface HubEvents {
-	/** A task became ready because another task changed. Phase 2 forwards this to the owner node. */
-	task_unblocked: [{ task: ReadyTaskInfo; byTask: string; byNode?: string }];
-	tasks_changed: [{ node?: string; origin: TaskOrigin }];
-	task_done: [{ task: Task; origin: TaskOrigin }];
 	item_changed: [{ node: NodeRow; item: ItemRow }];
 	notice: [{ level: "info" | "warning" | "error"; text: string }];
 	/** The automatic session management (or an undo) changed the graph. */
@@ -69,8 +51,6 @@ export interface HubOptions {
 	/** The model currently selected in pi (fallback for unconfigured model classes). */
 	fallbackModel: () => Model<any> | undefined;
 	graphPath?: string;
-	/** Overrides for the Beads client (tests). */
-	bd?: { beadsDir?: string; bin?: string; env?: Record<string, string> };
 	agentDir?: string;
 	sessionDir?: string;
 	kinds?: Map<string, KindTemplate>;
@@ -81,18 +61,14 @@ export class Hub {
 	readonly graph: GraphStore;
 	readonly events = new EventEmitter<HubEvents>();
 	readonly kinds: Map<string, KindTemplate>;
-	/** Markdown task lists; started by the hub extension in hub mode only. */
-	readonly views: TaskViews;
 	/** Automatic session management: summaries, discovery, same-folder merge, merging a node's sessions. */
 	readonly lifecycle: Lifecycle;
 	/** Node sessions in herdr: open them, send into them. */
 	readonly sessions: NodeSessions;
 	private modelRuntimePromise: Promise<ModelRuntime> | undefined;
-	/** Extra shared-tool providers (tasks, past sessions) registered by later modules. */
+	/** Extra shared-tool providers (past sessions, mail, hub tools) registered by later modules. */
 	private mailDeps: MailDeps | undefined;
 	private readonly toolProviders: ((owner: NodeRow | undefined) => ToolDefinition[])[] = [];
-	/** Supplies ready tasks for the hub map and widget; replaced by the tasks module. */
-	readyTasks: () => Promise<{ tasks: ReadyTaskInfo[]; note?: string }> = async () => ({ tasks: [], note: "(task tracking not set up)" });
 	private readonly itemListeners: ((node: NodeRow, item: ItemRow) => Promise<void> | void)[] = [];
 
 	constructor(readonly opts: HubOptions) {
@@ -101,46 +77,11 @@ export class Hub {
 		this.kinds = opts.kinds ?? loadKinds();
 		this.lifecycle = new Lifecycle(this);
 		this.sessions = new NodeSessions(this.graph, new Herdr(opts.herdr ?? noHerdr), { sessionDir: opts.sessionDir, piArgv: opts.piArgv });
-		this.addToolProvider((owner) => taskTools(this, () => this.tasks(), owner));
 		this.addToolProvider((owner) => pastSessionTools(this, owner));
 		// Mail only where the model is the trusted one: the hub and private nodes (see core/mail/tools.ts).
 		this.addToolProvider((owner) => (owner && !this.graph.isPrivate(owner.id) ? [] : mailTools(() => this.opts.mail ?? (this.mailDeps ??= defaultMailDeps()))));
 		// Hub-only tools: act on the graph, open and talk to node sessions.
 		this.addToolProvider((owner) => (owner ? [] : [nodeCreateTool(this), ...lifecycleTools(this), ...sessionTools(this)]));
-		this.views = new TaskViews(this.graph, () => this.tasks());
-		this.readyTasks = async () => {
-			try {
-				const ready = await (await this.tasks()).ready();
-				return { tasks: ready.map((t) => ({ id: t.id, title: t.title, owner: t.owner, due: t.due, draft: isDraft(t.description) })) };
-			} catch (e) {
-				return { tasks: [], note: e instanceof BdMissingError ? "(Beads/bd not installed: tasks disabled)" : `(tasks unavailable: ${(e as Error).message.split("\n")[0]})` };
-			}
-		};
-	}
-
-	private tasksPromise: Promise<TaskService> | undefined;
-
-	/** The task service. Rejects with BdMissingError (install hint) when bd is not available. */
-	tasks(): Promise<TaskService> {
-		this.tasksPromise ??= (async () => {
-			const bd = new BdClient({ beadsDir: this.opts.bd?.beadsDir ?? hubPaths.beads(), bin: this.opts.bd?.bin, env: this.opts.bd?.env });
-			const v = await bd.version();
-			if (v !== BD_VERSION) {
-				this.events.emit("notice", { level: "warning", text: `pi-one is tested with bd ${BD_VERSION}; found ${v}. Task commands may misbehave.` });
-			}
-			return new TaskService(bd, {
-				onUnblocked: (e) =>
-					this.events.emit("task_unblocked", { task: { id: e.task.id, title: e.task.title, owner: e.task.owner, due: e.task.due }, byTask: e.byTask, byNode: e.byNode }),
-				onChanged: (owners, origin) => {
-					for (const node of owners.length ? owners : [undefined]) this.events.emit("tasks_changed", { node, origin });
-				},
-				onDone: (task, origin) => this.events.emit("task_done", { task, origin }),
-			});
-		})().catch((e) => {
-			this.tasksPromise = undefined;
-			throw e;
-		});
-		return this.tasksPromise;
 	}
 
 	modelRuntime(): Promise<ModelRuntime> {
@@ -186,13 +127,14 @@ export class Hub {
 		const parent = node.parent_id ? this.graph.getNode(node.parent_id) : undefined;
 		const lines = [
 			`You are the node "${node.title}" (slug ${node.slug}, kind ${node.kind}) in a hub of sessions. Path: ${path}.`,
-			"The user reaches you through the hub. Answer as this node; stay within its scope.",
+			"The user works with you here directly, or the hub sends you messages. Stay within this node's scope.",
 		];
 		// A private parent's summary never reaches a node that may run on an external model.
 		if (parent?.summary_l1 && (!this.graph.isPrivate(parent.id) || this.graph.isPrivate(node.id))) {
 			lines.push(`Parent node "${parent.title}" summary: ${parent.summary_l1}`);
 		}
 		// Set by the session management: a handover after a compaction, merged-in nodes.
+		lines.push(`Your tasks: ${taskFile(node.slug)} (org; the hub's task format, read and edit it with your file tools; change only the lines you mean to change).`);
 		if (node.brief) lines.push("", "## Brief from earlier sessions of this node", node.brief, "Earlier sessions are readable with past_sessions.");
 		return lines.join("\n");
 	}
@@ -245,7 +187,6 @@ export class Hub {
 	}
 
 	dispose(): Promise<void> | void {
-		this.views.stop();
 		this.graph.close();
 	}
 }

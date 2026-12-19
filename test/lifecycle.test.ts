@@ -20,7 +20,6 @@ async function setup(lifecycle: Record<string, unknown> = {}, herdr?: HcRunner) 
 		graphPath: ":memory:",
 		agentDir: l.agent,
 		sessionDir: l.sessions,
-		bd: { bin: join(l.root, "no-bd") },
 		herdr,
 	});
 	const settle = async () => {

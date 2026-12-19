@@ -10,9 +10,7 @@
  * and reassign-sessions --match read session text, locally, and print ids and hit counts.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { checkTaskSpec, taskBody } from "../core/tasks/standard.ts";
 import { openConversations } from "../core/lifecycle/conversations.ts";
-import type { NewTask, Task, TaskOrigin } from "../core/tasks/types.ts";
 import { pathToFileURL } from "node:url";
 import { GraphStore } from "../core/graph/store.ts";
 import type { LifecycleEventRow, NodeNoteRow, NodeRow } from "../core/graph/types.ts";
@@ -20,13 +18,11 @@ import { addNote } from "../core/notes.ts";
 import { NodeSessions } from "../core/node-sessions.ts";
 import type { ModelClass } from "../core/graph/types.ts";
 import {
-	checkRename,
 	classifySessions,
 	describeRepair,
 	moveCwd,
 	reassignSessions,
 	RepairError,
-	type RenameUndo,
 	renameNode,
 	reparent,
 	type SessionClass,
@@ -37,22 +33,6 @@ import {
 import { lockHolder, nodeLockName } from "../core/lock.ts";
 import { logEvent } from "../core/log.ts";
 import { hubPaths } from "../core/paths.ts";
-import { BdClient, BdMissingError } from "../core/tasks/bd.ts";
-import { TaskService } from "../core/tasks/service.ts";
-
-/** The task side of a rename: Beads stores each task's owner as the label node:<slug>. */
-export interface OwnerLabels {
-	ownedCount(slug: string): Promise<number>;
-	renameOwner(from: string, to: string): Promise<number>;
-	/** Only task-add needs it. */
-	add?(input: NewTask, origin?: TaskOrigin): Promise<Task>;
-}
-
-/** The hub's Beads database, or null when there is none yet (no tasks to hand over). */
-function hubTasks(): OwnerLabels | null {
-	const beadsDir = hubPaths.beads();
-	return existsSync(beadsDir) ? new TaskService(new BdClient({ beadsDir })) : null;
-}
 
 const USAGE = `pi-one-admin — graph repairs (recorded, undoable)
 
@@ -61,11 +41,10 @@ const USAGE = `pi-one-admin — graph repairs (recorded, undoable)
                                         set the node's own private flag and/or kind, model class
   move-cwd <slug> <dir>                 point the node at another existing folder [--force]
   rename <slug> <new-slug>              give a node another slug; its id stays. Sessions, items,
-                                        history and grants are keyed by id or path and stay put.
-                                        Named by slug and moved along: the workspace folder
-                                        ~/.pi/hub/nodes/<slug> (node folders and grants inside it
-                                        follow), the task view Tasks/<slug>.md with its snapshot,
-                                        and the owner label of the node's tasks in Beads
+                                        history are keyed by id or path and stay put. Named by
+                                        slug and moved along: the workspace folder
+                                        ~/.pi/hub/nodes/<slug> (node folders inside it follow)
+                                        and the task file ~/.pi/hub/tasks/<slug>.org
   reassign-sessions <from> <to> --session <id|path> [--session …]
                                         hand past sessions to another node
   reassign-sessions <from> <to> --match P [--match …] --other P [--other …] [--dry-run]
@@ -83,9 +62,6 @@ const USAGE = `pi-one-admin — graph repairs (recorded, undoable)
   note (<slug> | --hub) (--text T | --file F) [--from NAME]
                                         leave a note for a node (or the hub session): it becomes part of
                                         that session at its next turn (a session you open, or a hub turn)
-  task-add <slug> --title T --goal G --done D [--done D …] [--context C] [--parent ID]
-           [--blocked-by ID …] [--due YYYY-MM-DD]
-                                        add a task in the pi-one task standard (docs/architecture.md#tasks)
   undo <change-id>                      revert a change made by this tool
 
 Patterns are case-insensitive regular expressions matched against whole words of the user and
@@ -215,7 +191,6 @@ export async function main(
 	argv: string[],
 	io: Io = { out: (s) => console.log(s), err: (s) => console.error(s) },
 	dbPath = hubPaths.graph(),
-	tasks: () => OwnerLabels | null = hubTasks,
 ): Promise<number> {
 	const [cmd, ...rest] = argv;
 	if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
@@ -278,29 +253,7 @@ export async function main(
 			}
 			case "rename": {
 				const [slug, to] = want(f.positional, 2, "rename <slug> <new-slug>");
-				checkRename(g, slug!, to!);
-				const t = tasks();
-				let handed = 0;
-				if (t) {
-					try {
-						if ((await t.ownedCount(to!)) > 0) throw new RepairError(`Beads has tasks labelled node:${to} already; they would join ${slug}. Pick another slug.`);
-						// Tasks first: the hub's task view watcher then never rebuilds the view under the old name.
-						handed = await t.renameOwner(slug!, to!);
-					} catch (e) {
-						if (!(e instanceof BdMissingError)) throw e;
-						io.err(`Beads (bd) is not installed here; the node's tasks keep the label node:${slug}. Run later: bd label rename node:${slug} node:${to}`);
-					}
-				}
-				let e: LifecycleEventRow;
-				try {
-					e = await retryBusy(() => renameNode(g, slug!, to!));
-				} catch (err) {
-					if (handed) await t!.renameOwner(to!, slug!);
-					throw err;
-				}
-				if (t) await t.renameOwner(slug!, to!).catch(() => 0); // tasks added in between
-				done(g, io, e);
-				if (handed) io.out(`${handed} task(s) now owned by ${to}.`);
+				done(g, io, await retryBusy(() => renameNode(g, slug!, to!)));
 				return 0;
 			}
 			case "stale-summaries": {
@@ -356,47 +309,16 @@ export async function main(
 				io.out(node ? `Note ${n.id} for ${node.slug} is waiting (${pending} pending); it is delivered at the node's next turn.` : `Note ${n.id} for the hub is waiting (${pending} pending); it is delivered when you next talk to the hub.`);
 				return 0;
 			}
-			case "task-add": {
-				const [slug] = want(f.positional, 1, "task-add <slug> --title T --goal G --done D [--done D …] [--context C] [--parent ID] [--blocked-by ID …] [--due YYYY-MM-DD]");
-				const node = g.getBySlug(slug!);
-				if (!node) throw new RepairError(`No node with slug "${slug}".`);
-				const title = f.one("title") ?? "";
-				const spec = { goal: f.one("goal") ?? "", doneWhen: f.named.get("done") ?? [], context: f.one("context") };
-				try {
-					checkTaskSpec(title, spec);
-				} catch (e) {
-					throw new UsageError((e as Error).message);
-				}
-				const t = tasks();
-				if (!t?.add) throw new RepairError("No Beads database yet: start the hub once (it creates ~/.pi/hub/beads).");
-				const task = await t.add(
-					{ owner: node.slug, title: title.trim(), description: taskBody(spec), parent: f.one("parent"), blockedBy: f.named.get("blocked-by"), due: f.one("due") },
-					"user",
-				);
-				io.out(`Created ${task.id} ${task.title} (@${node.slug}${task.due ? `, due ${task.due}` : ""}${task.parent ? `, parent ${task.parent}` : ""})`);
-				return 0;
-			}
 			case "undo": {
 				const [id] = want(f.positional, 1, "undo <change-id>");
-				const ev = g.getLifecycleEvent(id!);
-				const ren = ev?.action === "rename" && !ev.undone_at ? (JSON.parse(ev.undo) as RenameUndo) : null;
-				const t = ren ? tasks() : null;
-				// A rename: tasks go back to the old slug first, for the same reason as in rename.
-				const handed = ren && t ? await t.renameOwner(ren.to, ren.from).catch((e) => (e instanceof BdMissingError ? 0 : Promise.reject(e))) : 0;
-				try {
-					done(g, io, await retryBusy(() => undoRepairById(g, id!)), "Undone");
-				} catch (err) {
-					if (ren && t && handed) await t.renameOwner(ren.from, ren.to);
-					throw err;
-				}
-				if (handed) io.out(`${handed} task(s) owned by ${ren!.from} again.`);
+				done(g, io, await retryBusy(() => undoRepairById(g, id!)), "Undone");
 				return 0;
 			}
 			default:
 				throw new UsageError(`Unknown command "${cmd}".\n\n${USAGE}`);
 		}
 	} catch (e) {
-		const known = e instanceof RepairError || e instanceof UsageError || ["GraphError", "TaskRuleError"].includes((e as { name?: string }).name ?? "");
+		const known = e instanceof RepairError || e instanceof UsageError || ["GraphError"].includes((e as { name?: string }).name ?? "");
 		io.err(known ? (e as Error).message : `Failed: ${(e as Error).message}`);
 		return e instanceof UsageError ? 2 : 1;
 	} finally {

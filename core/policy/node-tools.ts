@@ -2,7 +2,7 @@
  * Which tools a node session gets. Four rules, applied in this order:
  *
  * 1. pi-one's own tools (pi's built-ins such as read/bash/edit, and the hub's shared tools such as
- *    remember, task_*, past_sessions) follow the kind's `tools:` allowlist.
+ *    remember, past_sessions) follow the kind's `tools:` allowlist.
  * 2. Tools of other pi packages (extensions in ~/.pi/agent, e.g. pi-web's web_search and read_url)
  *    are on by default; a kind narrows them with `extension_tools:` (`[]` = none).
  * 3. Tools nobody's nodes should have: `nodeDenyTools` in policy.json, plus what the hub process

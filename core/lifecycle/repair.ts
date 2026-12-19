@@ -5,7 +5,7 @@
  * Every repair is one short write transaction that changes rows and records a lifecycle_event
  * (auto = 0) with the data to undo it, so /changes lists it and /undo (or `pi-one-admin undo`)
  * reverts it. Session files are never touched (rename moves the files named by slug: the hub
- * workspace folder and the task view; see renameNode). Nothing here returns summary, brief or session
+ * workspace folder and the task file; see renameNode). Nothing here returns summary, brief or session
  * content: results and descriptions carry ids, slugs, paths, flags and counts only. The one reader
  * of session text, classifySessions, matches patterns locally and returns hit counts.
  */
@@ -16,7 +16,7 @@ import { BUILTIN_KINDS, type LifecycleEventRow, type ModelClass, type NodeRow, t
 import { readTranscript } from "../import/sessions.ts";
 import { privateByPath, real, within, workspaceOf } from "../policy/access.ts";
 import { loadKinds } from "../runtime/kinds.ts";
-import { viewFiles } from "../tasks/views.ts";
+import { taskFile } from "../org-tasks.ts";
 
 export class RepairError extends Error {}
 
@@ -54,7 +54,7 @@ interface StaleUndo {
 export interface RenameUndo {
 	from: string;
 	to: string;
-	/** Files and folders named by slug that moved along (workspace folder, task view, its snapshot). */
+	/** Files and folders named by slug that moved along (workspace folder, task file). */
 	moves: { from: string; to: string }[];
 	/** Nodes whose folder was inside the moved workspace. */
 	cwds: { id: string; from: string; to: string }[];
@@ -303,7 +303,7 @@ export function checkRename(graph: GraphStore, slug: string, newSlug: string): N
 	if (!SLUG_RE.test(newSlug)) throw new RepairError(`"${newSlug}" is not a valid slug: lowercase letters, digits and dashes, starting with a letter or digit.`);
 	const other = graph.getBySlug(newSlug);
 	if (other) throw new RepairError(`The slug "${newSlug}" is taken by ${other.status === "archived" ? "an archived node" : "another node"} (${other.id}).`);
-	for (const [from, to] of [[workspaceOf(n.slug), workspaceOf(newSlug)], [viewFiles(graph, n.slug).view, viewFiles(graph, newSlug).view], [viewFiles(graph, n.slug).snapshot, viewFiles(graph, newSlug).snapshot]] as const) {
+	for (const [from, to] of [[workspaceOf(n.slug), workspaceOf(newSlug)], [taskFile(n.slug), taskFile(newSlug)]] as const) {
 		if (existsSync(from) && existsSync(to)) throw new RepairError(`${to} exists already; move it away first.`);
 	}
 	return n;
@@ -312,9 +312,8 @@ export function checkRename(graph: GraphStore, slug: string, newSlug: string): N
 /**
  * Gives a node a new slug; its id, sessions, items and history stay (they are keyed by id or path).
  * What is named by slug moves along in the same change: the hub workspace folder
- * (~/.pi/hub/nodes/<slug>, with every node folder and grant inside it), the task view
- * (~/.pi/hub/views/<slug>.md) and its snapshot. The tasks' owner label
- * (node:<slug> in Beads) is not in this database; the caller renames it (TaskService.renameOwner).
+ * (~/.pi/hub/nodes/<slug>, with every node folder and grant inside it) and the task file
+ * (~/.pi/hub/tasks/<slug>.org).
  */
 export function renameNode(graph: GraphStore, slug: string, newSlug: string): LifecycleEventRow {
 	return graph.tx(() => {
@@ -340,11 +339,10 @@ export function renameNode(graph: GraphStore, slug: string, newSlug: string): Li
 				}
 			}
 		}
-		const [a, b] = [viewFiles(graph, n.slug), viewFiles(graph, newSlug)];
-		if (existsSync(a.view)) moves.push({ from: a.view, to: b.view });
-		if (existsSync(a.snapshot)) moves.push({ from: a.snapshot, to: b.snapshot });
+		const tasks = existsSync(taskFile(n.slug));
+		if (tasks) moves.push({ from: taskFile(n.slug), to: taskFile(newSlug) });
 		graph.setSlug(n.id, newSlug);
-		const parts = [`renamed ${n.slug} → ${newSlug}`, existsSync(oldWs) ? "workspace folder moved" : "", cwds.length ? `${cwds.length} node folder(s) updated` : "", existsSync(a.view) ? "task view moved" : ""];
+		const parts = [`renamed ${n.slug} → ${newSlug}`, existsSync(oldWs) ? "workspace folder moved" : "", cwds.length ? `${cwds.length} node folder(s) updated` : "", tasks ? "task file moved" : ""];
 		const e = record(graph, "rename", graph.requireNode(n.id), parts.filter(Boolean).join("; "), { from: n.slug, to: newSlug, moves, cwds, grants } satisfies RenameUndo);
 		moveAll(moves); // last: if it fails, the transaction rolls back and nothing moved
 		return e;

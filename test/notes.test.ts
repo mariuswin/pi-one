@@ -21,7 +21,6 @@ async function setup() {
 		graphPath: ":memory:",
 		agentDir: l.agent,
 		sessionDir: l.sessions,
-		bd: { bin: join(l.root, "no-bd") },
 	});
 	return { l, faux, hub };
 }
@@ -67,11 +66,11 @@ describe("notes for a node", () => {
 		const io = { out: (s: string) => out.push(s), err: (s: string) => out.push(`ERR ${s}`) };
 		const file = join(l.work, "note.md");
 		writeFileSync(file, "Results are in ~/study/README.md.");
-		expect(await main(["note", n.slug, "--file", file], io, db, () => null)).toBe(0);
-		expect(await main(["note", n.slug, "--text", "Also this.", "--from", "antigravity"], io, db, () => null)).toBe(0);
-		expect(await main(["note", n.slug], io, db, () => null)).not.toBe(0);
-		expect(await main(["note", "--hub", "--text", "For the hub."], io, db, () => null)).toBe(0);
-		expect(await main(["note", n.slug, "--hub", "--text", "x"], io, db, () => null)).not.toBe(0);
+		expect(await main(["note", n.slug, "--file", file], io, db)).toBe(0);
+		expect(await main(["note", n.slug, "--text", "Also this.", "--from", "antigravity"], io, db)).toBe(0);
+		expect(await main(["note", n.slug], io, db)).not.toBe(0);
+		expect(await main(["note", "--hub", "--text", "For the hub."], io, db)).toBe(0);
+		expect(await main(["note", n.slug, "--hub", "--text", "x"], io, db)).not.toBe(0);
 		expect(out.join("\n")).toMatch(/2 pending/);
 		const g2 = new GraphStore(db);
 		expect(g2.pendingNodeNotes(n.id).map((x) => [x.sender, x.text])).toEqual([

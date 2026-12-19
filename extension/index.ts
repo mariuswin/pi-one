@@ -31,7 +31,8 @@ import { flagString, parseArgs } from "./args.ts";
 import { registerPrivacyCommands, runOnboarding } from "./privacy.ts";
 import { registerRenderers, setViewSink, showView } from "./render.ts";
 import { HubState } from "./state.ts";
-import { attachTaskEvents, registerTaskCommands } from "./tasks.ts";
+import { registerTaskCommands } from "./tasks.ts";
+import { readAllTasks, readyTasks } from "../core/org-tasks.ts";
 
 const STATUS_WIDGET = "pi-one";
 /** How often a hub turn may look for sessions started elsewhere and at herdr (the sweep looks every 30 min too). */
@@ -132,9 +133,6 @@ export default function piOne(pi: ExtensionAPI): void {
 		if (file) writeHubState({ hubSessionFile: file });
 		for (const t of hub.sharedTools(undefined)) pi.registerTool(t);
 		hub.events.on("notice", ({ level, text }) => st.ctx?.ui.notify(text, level));
-		attachTaskEvents(pi, st, () => updateStatus(st));
-		// Tell the user once if bd is missing; everything else keeps working.
-		void hub.tasks().catch((e: Error) => ctx.ui.notify(e.message, "warning"));
 		hub.events.on("graph_changed", ({ events, text }) => {
 			// Undo reports itself through the command or tool that asked for it.
 			if (events.length) (st.ctx ?? ctx).ui.notify(`Sessions: ${text}. /changes lists all, /undo <id> reverts.`, "info");
@@ -189,7 +187,13 @@ export default function piOne(pi: ExtensionAPI): void {
 					() => undefined,
 				);
 			}
-			const { tasks, note } = await hub.readyTasks().catch(() => ({ tasks: [], note: "(tasks unavailable)" }));
+			let tasks: ReturnType<typeof readyTasks> = [];
+			let note: string | undefined;
+			try {
+				tasks = readyTasks(readAllTasks());
+			} catch (e) {
+				note = `(tasks unreadable: ${(e as Error).message})`;
+			}
 			event.systemPromptOptions.sections ??= {};
 			event.systemPromptOptions.sections["hub-map"] = buildHubMap({
 				graph: hub.graph,
@@ -226,8 +230,13 @@ export async function updateStatus(st: HubState): Promise<void> {
 	const ctx = st.ctx;
 	// The status line is a terminal widget.
 	if (!ctx?.hasUI || ctx.mode !== "tui" || st.mode !== "hub" || !st.hub) return;
-	const { tasks } = await st.hub.readyTasks().catch(() => ({ tasks: [] as unknown[] }));
-	const line = `◆ hub · ${st.hub.graph.listNodes({ status: ["active", "dormant"] }).length} nodes · ready ${tasks.length}`;
+	let ready = 0;
+	try {
+		ready = readyTasks(readAllTasks()).length;
+	} catch {
+		/* unreadable task files: the hub map says so */
+	}
+	const line = `◆ hub · ${st.hub.graph.listNodes({ status: ["active", "dormant"] }).length} nodes · ready ${ready}`;
 	ctx.ui.setWidget(STATUS_WIDGET, [ctx.ui.theme.fg("accent", line)]);
 }
 

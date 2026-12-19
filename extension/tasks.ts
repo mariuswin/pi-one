@@ -1,66 +1,33 @@
+import { existsSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { BdMissingError } from "../core/tasks/bd.ts";
-import { formatTask, taskTree } from "../core/tasks/tools.ts";
+import { readAllTasks, readyTasks, type ReadyTask, taskFile } from "../core/org-tasks.ts";
 import { showView } from "./render.ts";
 import type { HubState } from "./state.ts";
 
+const fmt = (t: ReadyTask) => `${t.id ? `${t.id} ` : ""}${t.title}${t.due ? ` (due ${t.due})` : ""}${t.draft ? " [draft]" : ""}`;
+
 export function registerTaskCommands(pi: ExtensionAPI, st: HubState, slugCompletions: (prefix: string) => unknown): void {
 	pi.registerCommand("tasks", {
-		description: "Show the task tree of a node (in a node session: that node; --all includes closed)",
+		description: "Where a node's tasks are (its org file) and which are ready (in a node session: that node)",
 		getArgumentCompletions: slugCompletions as never,
 		handler: async (args, ctx) => {
 			if (!st.hub) return;
-			const all = args.includes("--all");
-			const slug = args.replace("--all", "").trim() || st.self?.slug;
-			try {
-				const svc = await st.hub.tasks();
-				if (slug) {
-					st.hub.graph.requireSlug(slug);
-					showView(pi, `Tasks · ${slug}`, taskTree(await svc.list({ owner: slug, all })));
-				} else {
-					const tasks = await svc.list({ all });
-					const owners = [...new Set(tasks.map((t) => t.owner ?? "(no node)"))].sort();
-					const lines = owners.flatMap((o) => [`${o}:`, ...taskTree(tasks.filter((t) => (t.owner ?? "(no node)") === o)).map((l) => `  ${l}`)]);
-					showView(pi, "Tasks · all nodes", lines);
-				}
-			} catch (e) {
-				ctx.ui.notify((e as Error).message, e instanceof BdMissingError ? "warning" : "error");
-			}
+			const slug = args.trim() || st.self?.slug;
+			if (!slug) return ctx.ui.notify("Usage: /tasks <slug> (or /ready for all nodes)", "info");
+			st.hub.graph.requireSlug(slug);
+			const file = taskFile(slug);
+			const ready = existsSync(file) ? readyTasks(readAllTasks(), slug) : [];
+			showView(pi, `Tasks · ${slug}`, [existsSync(file) ? file : `${file} (none yet)`, ...ready.map((t) => `  ${fmt(t)}`)]);
 		},
 	});
 
 	pi.registerCommand("ready", {
-		description: "Show all ready tasks (open, no open blockers), grouped by node",
-		handler: async (_args, ctx) => {
+		description: "All ready tasks (TODO/NEXT, no open blockers), grouped by node",
+		handler: async () => {
 			if (!st.hub) return;
-			try {
-				const ready = await (await st.hub.tasks()).ready();
-				const owners = [...new Set(ready.map((t) => t.owner ?? "(no node)"))].sort();
-				showView(pi, `Ready · ${ready.length}`, owners.flatMap((o) => [`${o}:`, ...ready.filter((t) => (t.owner ?? "(no node)") === o).map((t) => `  ${formatTask(t)}`)]));
-			} catch (e) {
-				ctx.ui.notify((e as Error).message, e instanceof BdMissingError ? "warning" : "error");
-			}
+			const ready = readyTasks(readAllTasks());
+			const owners = [...new Set(ready.map((t) => t.owner))].sort();
+			showView(pi, `Ready · ${ready.length}`, owners.flatMap((o) => [`${o}:`, ...ready.filter((t) => t.owner === o).map((t) => `  ${fmt(t)}`)]));
 		},
 	});
-}
-
-/** Hub-mode listeners: cross-node "became ready" notifications. */
-export function attachTaskEvents(pi: ExtensionAPI, st: HubState, refresh: () => Promise<void>): void {
-	const hub = st.hub!;
-	hub.events.on("task_unblocked", ({ task, byTask, byNode }) => {
-		const cross = byNode && task.owner && byNode !== task.owner;
-		const text = `${task.id} "${task.title}"${task.owner ? ` (${task.owner})` : ""} is ready now${cross ? `, unblocked by ${byTask} in ${byNode}` : ` (after ${byTask})`}.`;
-		st.ctx?.ui.notify(text, "info");
-		if (cross) showView(pi, "Task ready", [text, task.owner ? `/open ${task.owner} to work on it.` : ""].filter(Boolean));
-	});
-	hub.events.on("tasks_changed", ({ node }) => {
-		void refresh();
-		if (node) void hub.views.regenerate(node);
-	});
-	hub.views.onNotice = (slug, notices, applied) => {
-		if (applied.length) st.ctx?.ui.notify(`Applied from ${slug}.md: ${applied.join("; ")}`, "info");
-		if (notices.length) showView(pi, `Not applied from ${slug}.md`, [...notices, "The file was restored from Beads; see the notice block at its top."]);
-	};
-	// Pick up edits made while pi was not running, then watch. Skipped silently without bd.
-	void hub.tasks().then(() => hub.views.start(), () => undefined);
 }

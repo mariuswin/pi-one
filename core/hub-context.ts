@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import type { GraphStore } from "./graph/store.ts";
-import type { ReadyTaskInfo } from "./hub.ts";
+import { type ReadyTask, taskFile } from "./org-tasks.ts";
+import { hubPaths } from "./paths.ts";
 
 /** How the hub runs the repair CLI: with the node binary pi itself runs on. */
 const ADMIN = `${process.execPath} --experimental-transform-types --no-warnings ${fileURLToPath(new URL("../bin/pi-one-admin.ts", import.meta.url))}`;
@@ -24,7 +25,7 @@ export function renderTree(graph: GraphStore, opts: { includeArchived?: boolean;
 
 export interface HubMapInput {
 	graph: GraphStore;
-	ready: ReadyTaskInfo[];
+	ready: ReadyTask[];
 	tasksNote?: string;
 	/** Recent changes of the automatic session management, one line each (newest first). */
 	changes?: string[];
@@ -72,8 +73,16 @@ export function buildHubMap({ graph, ready, tasksNote, changes = [], untracked =
 				]
 			: []),
 		"",
-		"## Ready tasks",
-		...(ready.length ? ready.slice(0, 30).map((t) => `- ${t.id} ${t.title}${t.owner ? ` @${t.owner}` : ""}${t.due ? ` due ${t.due}` : ""}${t.draft ? " (draft)" : ""}`) : [tasksNote ?? "(none)"]),
+		"## Tasks",
+		`Org files, one per node: ${hubPaths.tasks()}/<slug>.org (e.g. ${taskFile("<slug>")}); the user edits them in Emacs.`,
+		"Read and change them with your file tools; a node reads its own. One task = a heading with TODO/NEXT/WAITING/DONE/CANCELLED,",
+		"a :PROPERTIES: drawer with a unique :ID: and :CREATED:, optional :BLOCKED_BY: ids (also from other nodes' files), and a body:",
+		"Goal (one paragraph), Done when (checkboxes someone else can verify), optional Context. Without goal or checks it is a draft",
+		"(tag :draft:): complete it with the user, never replace their words. Change only the lines you mean to change.",
+		"Cross-project work: put the task in the file of the node that does it and say so in node_send or node_note.",
+		"",
+		"Ready (TODO/NEXT, no open blockers or child tasks):",
+		...(ready.length ? ready.slice(0, 30).map((t) => `- ${t.id ?? "(no id)"} ${t.title} @${t.owner}${t.due ? ` due ${t.due}` : ""}${t.draft ? " (draft)" : ""}`) : [tasksNote ?? "(none)"]),
 		...(ready.length > 30 ? [`… and ${ready.length - 30} more (/ready)`] : []),
 	];
 	return out.join("\n");

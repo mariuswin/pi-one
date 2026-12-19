@@ -21,7 +21,6 @@ async function setup() {
 		graphPath: ":memory:",
 		agentDir: l.agent,
 		sessionDir: l.sessions,
-		bd: { bin: join(l.root, "no-bd") },
 	});
 	return { l, faux, hub };
 }

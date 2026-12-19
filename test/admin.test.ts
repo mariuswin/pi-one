@@ -1,16 +1,12 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { main, type OwnerLabels } from "../bin/pi-one-admin.ts";
+import { main } from "../bin/pi-one-admin.ts";
 import { GraphStore } from "../core/graph/store.ts";
 import { Hub } from "../core/hub.ts";
 import { classifySessions, moveCwd, reassignSessions, renameNode, RepairError, reparent, setPrivacy, staleSummaries, undoRepairById } from "../core/lifecycle/repair.ts";
 import { workspaceOf } from "../core/policy/access.ts";
-import { BdClient } from "../core/tasks/bd.ts";
-import { TaskService } from "../core/tasks/service.ts";
-import { viewFiles } from "../core/tasks/views.ts";
+import { taskFile } from "../core/org-tasks.ts";
 import { fauxRuntime, tempLayout } from "./helpers.ts";
 
 function setup() {
@@ -270,11 +266,9 @@ describe("pi-one-admin CLI", () => {
 		g.updateNode(child.id, { cwd: ws, sessionFile: join(l.sessions, "s.jsonl") });
 		const grand = g.createNode({ kind: "general", title: "Grand", parentId: child.id, cwd: join(ws, "sub") });
 		g.grantPath(proj.id, join(ws, "sub"), "ro");
-		const files = viewFiles(g, "child");
-		mkdirSync(join(files.view, ".."), { recursive: true });
-		mkdirSync(join(files.snapshot, ".."), { recursive: true });
-		writeFileSync(files.view, "- [ ] t");
-		writeFileSync(files.snapshot, "{}");
+		const tf = taskFile("child");
+		mkdirSync(dirname(tf), { recursive: true });
+		writeFileSync(tf, "* TODO t\n");
 
 		const e = renameNode(g, "child", "notes");
 		const n = g.requireNode(child.id);
@@ -285,16 +279,15 @@ describe("pi-one-admin CLI", () => {
 		expect(g.requireNode(grand.id).cwd).toBe(join(workspaceOf("notes"), "sub"));
 		expect(g.ownGrants(proj.id).map((x) => x.path)).toContain(join(workspaceOf("notes"), "sub"));
 		expect(existsSync(join(workspaceOf("notes"), "sub", "file.txt")) && !existsSync(ws)).toBe(true);
-		expect(existsSync(viewFiles(g, "notes").view) && existsSync(viewFiles(g, "notes").snapshot)).toBe(true);
-		expect(existsSync(files.view) || existsSync(files.snapshot)).toBe(false);
+		expect(existsSync(taskFile("notes")) && !existsSync(tf)).toBe(true);
 		expect(e).toMatchObject({ action: "rename", auto: 0, node_id: child.id });
-		expect(e.reason).toMatch(/renamed child → notes; workspace folder moved; 2 node folder\(s\) updated; task view moved/);
+		expect(e.reason).toMatch(/renamed child → notes; workspace folder moved; 2 node folder\(s\) updated; task file moved/);
 
 		undoRepairById(g, e.id);
 		expect(g.requireNode(child.id)).toMatchObject({ slug: "child", cwd: ws });
 		expect(g.requireNode(grand.id).cwd).toBe(join(ws, "sub"));
 		expect(g.ownGrants(proj.id).map((x) => x.path)).toContain(join(ws, "sub"));
-		expect(existsSync(join(ws, "sub", "file.txt")) && existsSync(files.view) && existsSync(files.snapshot)).toBe(true);
+		expect(existsSync(join(ws, "sub", "file.txt")) && existsSync(tf)).toBe(true);
 		expect(existsSync(workspaceOf("notes"))).toBe(false);
 
 		// Undo is refused once the old slug is taken again.
@@ -314,59 +307,23 @@ describe("pi-one-admin CLI", () => {
 		expect(g.lifecycleEvents({ includeUndone: true })).toHaveLength(0);
 	});
 
-	it("rename via the CLI: tasks follow first, undo hands them back, no content printed", async () => {
+	it("rename and undo via the CLI, no content printed", async () => {
 		const { g, dbPath, child } = setup();
-		const calls: string[] = [];
-		const labels = new Map<string, number>([["child", 2]]);
-		const fake: OwnerLabels = {
-			ownedCount: async (s) => labels.get(s) ?? 0,
-			renameOwner: async (from, to) => {
-				calls.push(`${from}->${to}`);
-				const k = labels.get(from) ?? 0;
-				labels.delete(from);
-				if (k) labels.set(to, (labels.get(to) ?? 0) + k);
-				return k;
-			},
-		};
+		g.close();
 		const run = async (...argv: string[]) => {
 			const out: string[] = [];
-			const code = await main(argv, { out: (s) => out.push(s), err: (s) => out.push(s) }, dbPath, () => fake);
+			const code = await main(argv, { out: (s) => out.push(s), err: (s) => out.push(s) }, dbPath);
 			return { code, text: out.join("\n") };
 		};
-		g.close();
 		expect((await run("rename", "child")).code).toBe(2);
 		expect((await run("rename", "child", "Bad Slug")).text).toMatch(/not a valid slug/);
-		expect(calls).toEqual([]);
-
-		labels.set("taken", 1);
-		expect((await run("rename", "child", "taken")).text).toMatch(/tasks labelled node:taken already/);
-		expect(calls).toEqual([]);
-
 		const r = await run("rename", "child", "notes");
 		expect(r.code).toBe(0);
 		expect(r.text).toMatch(/Recorded \S+: notes: renamed child → notes/);
-		expect(r.text).toMatch(/2 task\(s\) now owned by notes/);
-		expect(r.text).not.toMatch(/SECRET/);
-		expect(calls[0]).toBe("child->notes");
-		expect(labels.get("notes")).toBe(2);
 		const id = /Recorded (\S+):/.exec(r.text)![1]!;
-
-		const u = await run("undo", id);
-		expect(u.code).toBe(0);
-		expect(u.text).toMatch(/2 task\(s\) owned by child again/);
-		expect(labels.get("child")).toBe(2);
+		expect((await run("undo", id)).code).toBe(0);
 		const g2 = new GraphStore(dbPath);
 		expect(g2.requireNode(child.id).slug).toBe("child");
-		g2.close();
-	});
-
-	it("rename via the CLI works without a Beads database", async () => {
-		const { g, dbPath, child } = setup();
-		g.close();
-		const out: string[] = [];
-		expect(await main(["rename", "child", "notes"], { out: (s) => out.push(s), err: (s) => out.push(s) }, dbPath, () => null)).toBe(0);
-		const g2 = new GraphStore(dbPath);
-		expect(g2.requireNode(child.id).slug).toBe("notes");
 		g2.close();
 	});
 
@@ -388,7 +345,6 @@ describe("repairs and the running hub", () => {
 			graphPath: ":memory:",
 			agentDir: l.agent,
 			sessionDir: l.sessions,
-			bd: { bin: join(l.root, "no-bd") },
 		});
 		const a = hub.createNode({ kind: "area", title: "A" });
 		const b = hub.createNode({ kind: "general", title: "B" });
@@ -399,7 +355,7 @@ describe("repairs and the running hub", () => {
 		expect(hub.lifecycle.recent({ includeUndone: true })[0]).toMatch(/undone/);
 	});
 
-	it("a rename is undone with pi-one-admin (the hub refuses, the tasks need relabelling)", async () => {
+	it("a rename is undone by the hub too, the task file moves back", async () => {
 		const l = tempLayout();
 		const { modelRuntime } = await fauxRuntime(l.agent);
 		const hub = new Hub({
@@ -408,41 +364,16 @@ describe("repairs and the running hub", () => {
 			graphPath: ":memory:",
 			agentDir: l.agent,
 			sessionDir: l.sessions,
-			bd: { bin: join(l.root, "no-bd") },
 		});
 		const n = hub.createNode({ kind: "general", title: "Org" });
-		expect(n.cwd).toBe(workspaceOf("org"));
+		mkdirSync(dirname(taskFile("org")), { recursive: true });
+		writeFileSync(taskFile("org"), "* TODO x\n");
 		const e = renameNode(hub.graph, "org", "notes");
-		expect(hub.graph.requireNode(n.id).cwd).toBe(workspaceOf("notes"));
-		expect(hub.lifecycle.recent()[0]).toMatch(/org|notes: renamed org → notes/);
-		expect(() => hub.lifecycle.undo(e.id)).toThrow(/pi-one-admin undo/);
+		expect(existsSync(taskFile("notes"))).toBe(true);
+		expect(hub.lifecycle.recent()[0]).toMatch(/renamed org → notes.*task file moved/);
+		hub.lifecycle.undo(e.id);
+		expect(hub.graph.requireNode(n.id).slug).toBe("org");
+		expect(existsSync(taskFile("org"))).toBe(true);
 		await hub.dispose();
 	});
-});
-
-const hasBd = (() => {
-	try {
-		execFileSync("bd", ["version"], { stdio: "ignore" });
-		return true;
-	} catch {
-		return false;
-	}
-})();
-
-describe.skipIf(!hasBd)("rename and Beads", () => {
-	it("renameOwner moves the owner label of all tasks, and back", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "beads-rename-"));
-		const svc = new TaskService(new BdClient({ beadsDir: join(dir, ".beads"), env: { HOME: dir } }));
-		await svc.add({ owner: "org", title: "a" });
-		const b = await svc.add({ owner: "org", title: "b" });
-		await svc.done(b.id);
-		await svc.add({ owner: "other", title: "c" });
-		expect(await svc.ownedCount("org")).toBe(2);
-		expect(await svc.renameOwner("org", "notes")).toBe(2);
-		expect((await svc.list({ owner: "notes", all: true })).map((t) => t.title).sort()).toEqual(["a", "b"]);
-		expect(await svc.ownedCount("org")).toBe(0);
-		expect(await svc.ownedCount("other")).toBe(1);
-		expect(await svc.renameOwner("notes", "org")).toBe(2);
-		expect(await svc.ownedCount("org")).toBe(2);
-	}, 120_000);
 });

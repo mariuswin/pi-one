@@ -17,7 +17,7 @@ core/  (no TUI or extension-API imports)
   ├─ import     reading pi and Claude Code session files
   ├─ runtime    model classes, summaries and briefings (model calls only; no node sessions)
   ├─ policy     private folders, which tools a node session gets
-  ├─ tasks      Beads wrapper, task standard, Markdown view (to be replaced by org files)
+  ├─ org-tasks  reads the org task files (ready list for the hub map and /ready)
   └─ mail       notmuch search, read, drafts
 ```
 
@@ -68,8 +68,8 @@ any node". Temporary folders and pi-one's own sessions are skipped. Only the ses
 are read (`~/.pi/agent/sessions`, `~/.claude/projects`); this runs in hub mode only.
 
 `"auto": false` keeps only the summary refresh. Nodes are never archived on their own (`/archive`
-does it by hand). Open tasks are not moved when nodes merge (they keep their owner slug; an
-archived owner still shows them), and project nodes in different folders are never merged
+does it by hand). Task files are not moved when nodes merge (the merged node's
+`tasks/<slug>.org` stays where it is and still counts for the ready list), and project nodes in different folders are never merged
 automatically. What earlier versions did on top (an in-process node runtime with a focus mode,
 pi-one's own compaction, path grants and a bash sandbox, Claude Code jobs) was removed in the
 "Slim" commit; splitting sessions, model-judged merges and retiring quiet nodes in "Deslop 1"
@@ -131,13 +131,12 @@ nix develop -c node --experimental-transform-types --no-warnings bin/pi-one-admi
 | `reassign-sessions <from> <to> --session <id\|path> …` | Hand past sessions (`session_source` rows) to another node, as readable past sessions. The live session cannot be moved; sessions of a private node never go to a non-private one. All or nothing. |
 | `reassign-sessions <from> <to> --match P … --other P … [--dry-run]` | Pick the sessions by topic: the user and assistant text of each past session is matched locally against the topic patterns (`--match`) and the patterns for what else the source node works on (`--other`); case-insensitive regular expressions on whole words. Topic-only sessions move, mixed ones stay and are listed by id (session files are never edited), the live session never moves. Prints session ids, paths and hit counts only. |
 | `classify-sessions <slug> --match P … [--other P …]` | The same sorting without changes: per session `topic`, `mixed`, `other`, `none` or `unreadable`, with hit counts. |
-| `rename <slug> <new-slug>` | Give a node another slug; its id stays. Refused for an invalid slug (lowercase letters, digits, dashes, starting with a letter or digit; the same rule as new nodes) or one any node has, archived ones included. Sessions, items, history and the graph edges are keyed by id or path and stay put. What is named by slug moves along in the same change: the workspace folder `~/.pi/hub/nodes/<slug>` (with every node folder inside it), the task view `Tasks/<slug>.md` with its snapshot, and the owner label `node:<slug>` of the node's tasks in Beads (`bd label rename`, done first and handed back on undo). Refused when a target file or folder exists, or when Beads has tasks labelled with the new slug already. Undo it with `pi-one-admin undo`, not `/undo` (the hub cannot relabel the tasks inside its undo). |
+| `rename <slug> <new-slug>` | Give a node another slug; its id stays. Refused for an invalid slug (lowercase letters, digits, dashes, starting with a letter or digit; the same rule as new nodes) or one any node has, archived ones included. Sessions, items, history and the graph edges are keyed by id or path and stay put. What is named by slug moves along in the same change: the workspace folder `~/.pi/hub/nodes/<slug>` (with every node folder inside it), and the task file `~/.pi/hub/tasks/<slug>.org`. Refused when a target file or folder exists. Other nodes' `:BLOCKED_BY:` use task ids, not slugs, so they stay valid. |
 | `stale-summaries <slug>` | Refresh the node's summary on the next lifecycle pass. |
 | `show <slug> [--json]` | Structural facts: parent, children, kind, status, privacy (own or inherited), model class, folder, session counts, whether the summary is stale. |
 | `sessions [--json] [--all]` | The sessions you can jump into (see [Working in a node](#working-in-a-node)). |
 | `open <slug> [--json]` | Open the node's session in herdr (started if not running). |
 | `note (<slug> \| --hub) (--text T \| --file F) [--from NAME]` | Leave a note for a node or the hub session (see [Notes for a node](#notes-for-a-node)). |
-| `task-add <slug> --title T --goal G --done D …` | Add a task in the [task standard](#the-task-standard). |
 | `undo <change-id>` | Revert one repair (later changes on the same nodes first). |
 
 Every repair is one short transaction through the graph store (`core/lifecycle/repair.ts`) and is
@@ -163,8 +162,8 @@ You rarely need these: the first start sets everything up, and the hub acts on w
 | `/merge-sessions <slug>` | Merge the node's pi session and its Claude Code sessions into one pi session now (see Merge sessions above; undoable). |
 | `/undo <id>` | Revert one change. |
 | `/restore <slug>` | Bring an archived node back. |
-| `/tasks [slug] [--all]` | Task tree of a node, or of all nodes. |
-| `/ready` | All ready tasks (open, no open blockers), grouped by node. |
+| `/tasks [slug]` | The node's task file and its ready tasks. |
+| `/ready` | All ready tasks (TODO/NEXT, no open blockers), grouped by node. |
 | `/onboard [--no-pi] [--no-claude]` | Runs the first-start setup again: private folders, then import of existing pi and Claude Code sessions (asks before every change). |
 | `/privacy <slug> private\|normal` | Private nodes run only on the `private` model class. |
 
@@ -206,7 +205,6 @@ session; there, `--no-web` is handled by pi-web itself.
 | Tool | Purpose |
 | --- | --- |
 | `remember` | Store a fact, decision, todo, preference or property (`key`/`value`; no value = unknown). Rejects anything that looks like a secret. |
-| `task_add`, `task_update`, `task_link`, `task_ready`, `task_done`, `task_list`, `task_show` | Checked wrappers around `bd … --json`; `task_add` and `task_update` write the [task standard](#the-task-standard). |
 | `past_sessions` | Earlier pi and Claude Code sessions of the node's project. |
 | `mail_search`, `mail_read`, `mail_draft` | The user's mail through notmuch. Hub and private nodes only, see [Mail](#mail). |
 
@@ -227,97 +225,44 @@ others you work in.
 
 ## Tasks
 
-Beads is the only task store. Each task carries its owner node as label `node:<slug>`. Every write
-goes through checks, and a rejected change returns the violated rule to the model:
+Tasks are org files, one per node: `~/.pi/hub/tasks/<slug>.org`. You edit them in Emacs; the hub
+and the node sessions read and write them with pi's file tools (a node's context names its file).
+pi-one itself only reads them: `core/org-tasks.ts` builds the ready list for the hub map, the
+status line and `/ready`. There is no database and no sync; the file is the truth.
 
-- no cycles in `blocks` edges (the message shows the cycle),
-- no references to unknown or superseded tasks,
-- a parent is done only after all its children,
-- a deadline is not before a blocker's deadline,
-- *ready* means open and without open blockers.
-
-When a task is done and a task of **another** node becomes ready, the hub shows a notification.
-
-### The task standard
-
-Every task has the same shape (`core/tasks/standard.ts`), so any session, or you months later, can
-pick it up without the conversation it came from. You and the hub write the same thing:
-
-- **title**: imperative, the outcome in a few words (under 80 characters);
-- **Goal**: one or two sentences, the outcome and why it matters, not the activity;
-- **Done when**: checks someone else can verify (a command and its result, a test, a file, a
-  behaviour you see), never "the agent says it is done";
-- **Context** (optional): constraints, decisions already made, pointers (files, nodes, sessions,
-  tasks, URLs).
-
-The title is the task line; the rest is the task's text, stored as Markdown:
-
-```markdown
+```org
+#+TODO: TODO NEXT WAITING | DONE CANCELLED
+* TODO Open node sessions in herdr
+DEADLINE: <2027-01-10 Sun>
+:PROPERTIES:
+:ID:       pi-one-herdr-open
+:CREATED:  [2026-12-19 Sat 14:00]
+:BLOCKED_BY: other-node-task-id
+:END:
 Goal: The hub can open a node's session in herdr from the phone.
 
 Done when:
-- a second open of the same node reuses its terminal (test)
-- npm run check passes
+- [ ] a second open of the same node reuses its terminal (test)
+- [ ] npm run check passes
 
 Context:
 core/herdr.ts wraps hc; test/herdr.test.ts has a fake hc to follow.
 ```
 
-The checks are plain bullets, not checkboxes: in the task view a checkbox line is a task.
+- **States:** TODO, NEXT, WAITING (open); DONE, CANCELLED (closed).
+- **`:ID:`** is unique across all files, so `:BLOCKED_BY:` can name tasks of other nodes: that is
+  how work in one project waits for another.
+- **Body:** Goal (the outcome and why), Done when (checks someone else can verify), optional
+  Context. A task without goal or checks is a **draft** (tag `:draft:`): the hub completes it with
+  you and never replaces your words.
+- **Ready** = TODO or NEXT, not a draft, no open child task, every known blocker closed. An id
+  that no file has does not block.
+- **Agents change only the lines they mean to change** (heading, properties, a checkbox) and keep
+  everything else as you wrote it.
 
-**Who writes what.** The hub is strict: `task_add` and `task_update` (and `pi-one-admin task-add`)
-refuse a task without a goal and at least one check. You are not: a task you write in the view
-is taken as written. Without a goal or checks it is a **draft** (marked `draft` in task lists
-and in the hub's ready list; so are tasks from before the standard). When you work on a draft or
-ask about it, the hub proposes the missing parts in your words and writes them with
-`task_update` once you agree; it never replaces your text without asking.
-
-Structure lives in Beads, not in the text: the owner node (`node:<slug>`) is where the work
-happens, a parent groups tasks (done only when its children are), `blocked_by` (`dependsOn` in
-the view) orders them, a due date only for a real deadline.
-
-```sh
-pi-one-admin task-add <slug> --title T --goal G --done D [--done D …] [--context C] \
-  [--parent ID] [--blocked-by ID …] [--due YYYY-MM-DD]
-```
-
-### Markdown view: where you write tasks
-
-Every node with tasks gets a generated file in the
-[Obsidian Tasks](https://publish.obsidian.md/tasks/) Dataview format:
-`~/.pi/hub/views/<slug>.md`. Under each open task its text stands indented one level deeper:
-
-```markdown
-- [ ] Open node sessions in herdr  [id:: hub-fka_1]  [due:: 2027-01-10]
-	Goal: The hub can open a node's session in herdr from the phone.
-
-	Done when:
-	- a second open of the same node reuses its terminal (test)
-	- npm run check passes
-	- [ ] Write the lane test  [id:: hub-fka_1_1]
-- [x] Design  [id:: hub-f50]  [completion:: 2026-12-11]
-```
-
-Child ids like `hub-kfo.1` appear as `hub-kfo_1`, because Obsidian Tasks allows only letters, digits,
-`-` and `_` in ids. Closed tasks show no text.
-
-To add a task, write a line without an id, and its text below it if you like (tabs or 4 spaces
-deeper than the line); its indentation decides the parent:
-
-```markdown
-- [ ] Clean up the old GUI tasks
-	Goal: The task list shows only work that still matters.
-	Done when:
-	- no open task mentions the GUI, hubd or rule packs
-```
-
-A watcher compares the file with the last generated version and applies only unambiguous changes:
-checking or unchecking a box, a changed title, due date or text, a new line without an id, and
-added or removed `dependsOn` ids. Deleted lines, unknown ids, moved lines and anything that breaks a
-rule (such as a cycle) are **not** applied. They are listed in a notice block at the top of the file
-until your next edit, and the file is restored from Beads. If a task changed in Beads and in the
-file since the last sync, Beads wins. Markdown never deletes anything in Beads. Edits made while pi
-was not running are picked up at the next start of the hub.
+The org-tasks skill (its own repository, planned) will carry this format and a small CLI for any
+agent; until then the rules above are in the hub's instructions. The tasks from the earlier Beads
+database were exported once into these files (Beads ids kept as `:ID:`).
 
 ## Model classes
 
@@ -439,12 +384,10 @@ The VS Code panels, the browser GUI and hubd (their local server) are frozen on 
 ├── hub.lock            the process that runs the hub (its pi mode: tui or rpc)
 ├── node-<id>.lock      a node session that is open right now
 ├── kinds/              your own node kinds (optional)
-├── beads/.beads/       the central Beads database
+├── tasks/<slug>.org    task files, one per node
 ├── nodes/<slug>/       workspace of nodes without their own folder
-├── views/              task views, and .snapshots/ of them
 └── log/
     ├── routing.jsonl   opened sessions, tools turned off in nodes
-    ├── tasks.jsonl     task writes with their origin (agent, user, markdown)
     └── lifecycle.jsonl session management actions, undos and failures
 ```
 
@@ -456,7 +399,7 @@ Repository:
 core/          all logic; no imports from the TUI or the extension API
   graph/       SQLite store and migrations
   runtime/     kinds, model classes, summaries
-  tasks/       Beads wrapper, task checks, tools, Markdown view and watcher
+  org-tasks.ts reader of the org task files
   policy/      private folders, node tool rules
   import/      /onboard: pi and Claude Code session import, past_sessions
   lifecycle/   automatic session management, repairs (repair.ts) and their undo; graph_changes/graph_undo/node_restore
@@ -466,9 +409,9 @@ core/          all logic; no imports from the TUI or the extension API
 extension/     the thin pi extension: modes, commands, rendering
 bin/           pi-one-admin (graph repairs, `sessions`, `open`, `note`)
 kinds/         bundled node kinds
-docs/          architecture.md (this file), api-notes.md (pi and Beads findings)
+docs/          architecture.md (this file), api-notes.md (pi findings)
 test/          vitest suites and the TUI end-to-end harness (test/e2e)
-nix/, flake.nix  pinned bd, the pi-one-admin package, a dev shell
+nix/, flake.nix  the pi-one-admin package, a dev shell
 ```
 
 ## Data model
@@ -489,30 +432,28 @@ nix/, flake.nix  pinned bd, the pi-one-admin package, a dev shell
 ## Development
 
 ```sh
-nix develop              # or bring your own node 24, ripgrep, bd 1.4.0, tmux (herdr for node sessions)
+nix develop              # or bring your own node 24, ripgrep, tmux (herdr for node sessions)
 npm ci
 npm run check            # tsc --noEmit && vitest run
 ```
 
-Tests use a faux model provider and an isolated `PI_HUB_DIR`; the Beads tests run when `bd` is on
-`PATH`. `test/e2e/env.sh` creates an isolated `HOME` with pi-one installed for TUI checks via tmux
+Tests use a faux model provider and an isolated `PI_HUB_DIR`. `test/e2e/env.sh` creates an isolated `HOME` with pi-one installed for TUI checks via tmux
 (`spikes/tui.sh`).
 
-Pinned versions: pi 1.8.0, bd 1.4.0.
+Pinned version: pi 1.8.0.
 
 
 ## Roadmap (detailed)
 
-- **Session management, next steps:** move open tasks along when nodes merge (Beads labels),
-  promote items to the parent.
+- **Session management, next steps:** move a merged node's task file along, promote items to
+  the parent.
 - **Secrets without exposure:** a `with_secret` tool runs a command with a named secret from the
   user's keystore (Secret Service / KeePassXC by default, configurable via `PI_HUB_SECRET_CMD` for
   `pass`, GNOME Keyring or env vars). The model only sees key names; the value goes straight into
   the subprocess, never into sessions, items or logs. First use of each key asks. On top of it:
   GitHub tools (`gh_repo_create`, `gh_pr_create`, `gh_issue_*`) that confirm anything public or
   destructive.
-- **Org tasks:** replace Beads with org-mode task files (a separate skill repo), the hub keeps
-  handing out tasks across projects.
+- **Org-tasks skill:** the task format and a small CLI in their own repository, for any agent.
 - **Context broker:** detail levels, items and "unblocked" events forwarded to nodes as notes,
   embeddings.
 - **Daemon** for laptop and server (remote access), Telegram, scheduled jobs, e-mail

@@ -85,7 +85,6 @@ async function setup(hc = fakeHc()) {
 		graphPath: ":memory:",
 		agentDir: l.agent,
 		sessionDir: l.sessions,
-		bd: { bin: join(l.root, "no-bd") },
 		herdr: hc.run,
 	});
 	const tool = (name: string) => hub.sharedTools(undefined).find((t) => t.name === name)!;

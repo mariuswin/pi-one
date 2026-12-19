@@ -17,12 +17,10 @@ export function agentDir(): string {
 export const hubPaths = {
 	graph: () => join(hubDir(), "graph.sqlite"),
 	models: () => join(hubDir(), "models.json"),
-	/** Coding agents the hub delegates to, besides Claude Code (docs/harnesses.md). */
 	/** pi's own provider catalog (models.json in the agent dir; PI_CODING_AGENT_DIR moves it like it moves pi's). */
 	agentModels: () => join(agentDir(), "models.json"),
-	beads: () => join(hubDir(), "beads", ".beads"),
-	views: () => join(hubDir(), "views"),
-	snapshots: () => join(hubDir(), "views", ".snapshots"),
+	/** Org task files, one per node (core/org-tasks.ts). */
+	tasks: () => join(hubDir(), "tasks"),
 	log: () => join(hubDir(), "log"),
 };
 

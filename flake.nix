@@ -10,10 +10,9 @@
     in
     {
       packages = forAll (pkgs: rec {
-        bd = pkgs.callPackage ./nix/bd.nix { };
-        # pi-one-admin: graph repairs, `sessions` for Emacs's M-m J, `task-add`.
+        # pi-one-admin: graph repairs, `sessions` and `open` for Emacs's M-m J, `note`.
         pi-one-admin = pkgs.callPackage ./nix/pi-one-admin.nix { };
-        default = bd;
+        default = pi-one-admin;
       });
 
       devShells = forAll (pkgs: {
@@ -23,7 +22,6 @@
             pkgs.ripgrep
             pkgs.git
             pkgs.tmux
-            self.packages.${pkgs.stdenv.hostPlatform.system}.bd
           ];
         };
       });
