@@ -1,9 +1,9 @@
 # pi-one
 
-**One assistant over all your pi and Claude Code sessions.** You talk to one session, the
-**hub**. It knows every project you work on, routes questions and work to the right session,
-delegates coding to Claude Code, keeps tasks across projects, and lets you jump into any of
-those sessions yourself when you want to work there directly.
+**One pi session that oversees all your pi and Claude Code sessions.** You talk to one session,
+the **hub**. It knows every project you work on, sends messages and knowledge to the right
+session, keeps tasks across projects, and opens any of those sessions in
+herdr so you can jump in, also from your phone.
 
 > [!WARNING]
 > **Experimental software — under active development and unstable.** It is, however,
@@ -19,22 +19,20 @@ context and tools; the hub keeps a one-line summary of each of them.
   sessions on the machine and groups them by project folder into a tree of nodes (sub-folders
   below their parent project). The newest pi session of a folder continues in its node; older
   sessions stay readable for that node.
-- **Routes your messages.** Without commands, the hub answers itself, asks a node and combines
-  the replies, hands the conversation over to a node, or delegates a bigger coding job to Claude
-  Code in the project's folder, continuing that project's Claude Code session. Jobs run in the
-  background; their results come back into the hub conversation.
-- **Lets you jump in.** Every node's own pi session and its Claude Code sessions can be opened
-  directly (in Emacs: `M-m J`, see below). While you work there, the hub stays out of that
-  session, and it picks up what you did when you come back.
+- **Steers the communication.** The hub answers itself, or sends a message into a node's session
+  and brings back its reply (`node_send`). Each node session is its own pi process running in a
+  herdr terminal, so several nodes can work at the same time while you talk to the hub.
+- **Lets you jump in.** The hub opens a node's session in herdr (`session_open`, `/open <slug>`);
+  herdr lists it on your phone, and in Emacs `M-m J` opens it too. What you do there shows up in
+  the node's summary the hub sees.
 - **Shares tasks across projects.** Tasks live in one [Beads](https://github.com/gastownhall/beads)
   database for all nodes, so the hub can tell you what is ready anywhere, and a finished task in
   one project unblocks the ones that wait for it in another.
 - **Creates sessions when needed.** Work that fits no node gets a new one; a folder that already
   has a node reuses it instead of creating a duplicate.
-- **Keeps summaries current and sessions small.** After node turns the hub did not watch, a cheap
-  model rewrites the node's summary in the background. When a node's context passes a size limit
-  (100k tokens or 60 % of the window), the node gets a fresh session that starts with a handover
-  brief; the old one stays readable. Two nodes of the same folder are merged, and a node's
+- **Keeps summaries current.** When a node's session has changed and been quiet for a while, a
+  cheap model rewrites its summary in the background. Node terminals idle for 12 hours are closed
+  (the session file stays). Compaction is pi's own. Two nodes of the same folder are merged, and a node's
   several sessions (its pi session and the Claude Code sessions in its folder) are merged into
   one pi session with a briefing once they have all been quiet for 12 hours (or now, with
   `/merge-sessions <slug>`).
@@ -59,7 +57,7 @@ switches (`"auto": false` keeps only the summaries) live in `~/.pi/hub/lifecycle
 
 ## Install
 
-Linux (macOS works without the shell sandbox), Node ≥ 22.19, pi 1.8.0:
+Linux or macOS, Node ≥ 22.19, pi 1.8.0:
 
 ```sh
 pi install git:github.com/mariuswin/pi-one
@@ -67,10 +65,8 @@ pi install git:github.com/mariuswin/pi-one
 
 Optional: [Beads](https://github.com/gastownhall/beads) `bd` 1.4.0 for tasks
 (`npm install -g @beads/bd@1.4.0`, `brew install beads`, or on Nix
-`nix profile install github:mariuswin/pi-one#bd`), `bubblewrap` for the shell sandbox (on NixOS:
-`pkgs.bubblewrap` in `environment.systemPackages`), and `ripgrep`. Without `bwrap`, nodes refuse
-shell commands until you install it or set `"sandbox": "off"` in `~/.pi/hub/policy.json`, which
-runs node shells and Claude Code without isolation.
+`nix profile install github:mariuswin/pi-one#bd`), and `ripgrep`. To run node sessions, the hub
+needs herdr's `hc` on `PATH`; without it everything else works and you open sessions yourself.
 
 ## Start
 
@@ -85,9 +81,9 @@ On the first start the hub asks two things:
    node; the newest pi session of a folder continues in it, older sessions stay readable for that
    node. Session files are never changed.
 
-Then just talk to the hub. Commands are optional: `/hub` always brings you back, `/graph` shows
-the tree. For Claude Code delegation, a bundled skill tells the hub how to brief it; Claude Code
-runs headless in the node's sandbox.
+Then just talk to the hub. Commands are optional: `/graph` shows the tree, `/open <slug>` starts a
+node's session in herdr. To reach the hub from the phone, start it in herdr as well:
+`hc run --name hub --keep pi --hub`.
 
 ### In Emacs (agent-shell)
 
@@ -103,13 +99,13 @@ The author's configuration does exactly this (`M-m U` for the hub, `M-m J` to ju
 a literate Emacs config, the section "pi-one: the hub (M-m U) and its sessions (M-m J)".
 
 A node's own pi session runs on that node's model class (a private node only on the `private`
-model and without web tools). While it is open it holds the node's lock: the hub sends no turns
-there and does not compact it.
+model and without web tools). While it is open it holds the node's lock: the session management
+does not merge or move it.
 
 ### In a terminal
 
-`pi --hub` for the hub; `pi --session <file>` on a node's session file (from
-`pi-one-admin sessions`) to work in a node directly; `claude --resume <id>` in the node's folder
+`pi --hub` for the hub; `pi-one-admin open <slug>` starts a node's session in herdr;
+`pi --session <file>` on a node's session file (from `pi-one-admin sessions`) works too; `claude --resume <id>` in the node's folder
 for one of its Claude Code sessions.
 
 ## No GUI
@@ -122,15 +118,9 @@ Nix, `nix build .#pi-one-admin` gives `pi-one-admin`.
 
 pi-one assumes your hub runs on a model you trust and that nodes may run on external models
 (configured in `~/.pi/hub/models.json`, with a `private` class for the trusted one; the hub
-switches itself to it). Private folders, hidden files of your home folder (`.ssh`, `.config`, …)
-and secret files (`.env`, keys) are never readable for nodes on external models; private nodes
-run only on the private model. Nodes write only inside their own folder and ask you before
-writing anywhere else. Their shell, and Claude Code when the hub delegates to it, run in a
-bubblewrap sandbox that sees only the node's folder and has no API keys in its environment.
-Every node turn is logged with the model it used. Nodes still have network access, so whatever
-a node may read can leave the machine through its model. A node's own session that you open
-directly runs as plain pi in that folder (no sandbox); only its model and, for private nodes,
-its web tools are set by pi-one. Details:
+switches itself to it). Nodes in private folders run only on the private model, never get the web
+tools, and their summaries stay away from non-private nodes. Beyond that, a node's session is plain
+pi with your user's rights: pi-one sets its model and tools, it does not sandbox it. Details:
 [docs/architecture.md](docs/architecture.md#privacy-and-security).
 
 ## Models
@@ -152,12 +142,11 @@ Without it, everything uses the model selected in pi.
 
 - [docs/architecture.md](docs/architecture.md): commands and tools, tasks with Beads and the
   Markdown view, privacy details, files, data model, development.
-- [docs/harnesses.md](docs/harnesses.md): how delegated jobs run (lanes, sessions, results).
 - [docs/api-notes.md](docs/api-notes.md): what we learned about pi and Beads.
 
 ## Roadmap
 
-- **Next:** a `with_secret` tool (keys from your keystore go straight into a command, the model
+- **Next:** org-mode task files instead of Beads; a `with_secret` tool (keys from your keystore go straight into a command, the model
   only sees names) and GitHub tools on top of it; moving open tasks along when nodes merge.
 - **Later:** a daemon for laptop and server, Telegram, e-mail, scheduled jobs.
 
