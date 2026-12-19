@@ -462,15 +462,17 @@ export class GraphStore {
 		for (const p of paths) st.run(at, p);
 	}
 
-	addNodeNote(nodeId: string, sender: string, text: string): NodeNoteRow {
+	/** nodeId null: a note for the hub session. */
+	addNodeNote(nodeId: string | null, sender: string, text: string): NodeNoteRow {
 		const row: NodeNoteRow = { id: newId("m"), node_id: nodeId, sender, text, created_at: new Date().toISOString(), delivered_at: null };
 		this.db.prepare("INSERT INTO node_note (id, node_id, sender, text, created_at, delivered_at) VALUES (?, ?, ?, ?, ?, NULL)").run(row.id, row.node_id, row.sender, row.text, row.created_at);
 		return row;
 	}
 
 	/** Notes not delivered yet, oldest first. */
-	pendingNodeNotes(nodeId: string): NodeNoteRow[] {
-		return this.db.prepare("SELECT * FROM node_note WHERE node_id = ? AND delivered_at IS NULL ORDER BY created_at, id").all(nodeId) as unknown as NodeNoteRow[];
+	pendingNodeNotes(nodeId: string | null): NodeNoteRow[] {
+		const where = nodeId === null ? "node_id IS NULL" : "node_id = ?";
+		return this.db.prepare(`SELECT * FROM node_note WHERE ${where} AND delivered_at IS NULL ORDER BY created_at, id`).all(...(nodeId === null ? [] : [nodeId])) as unknown as NodeNoteRow[];
 	}
 
 	markNodeNotesDelivered(ids: string[], at = new Date().toISOString()): void {

@@ -99,7 +99,8 @@ with `pi-one-admin note <slug> --file F` (or `--text T`, `--from NAME`). A note 
 `graph.sqlite` (`node_note`) until the node's session runs its next turn, whichever way it runs:
 opened directly (node mode adds it as a message before the turn) or by the hub (it goes in front
 of the hub's message). Then it is part of the session's history and marked delivered, so it is
-sent once. A note points to files and says what they mean for the node (at most 20,000
+sent once. `pi-one-admin note --hub` leaves a note for the hub session itself, delivered when
+you next talk to the hub. A note points to files and says what they mean for the node (at most 20,000
 characters); it is not a copy of them.
 
 ## Graph repairs (pi-one-admin)

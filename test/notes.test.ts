@@ -84,12 +84,19 @@ describe("notes for a node", () => {
 		expect(await main(["note", n.slug, "--file", file], io, db, () => null)).toBe(0);
 		expect(await main(["note", n.slug, "--text", "Also this.", "--from", "antigravity"], io, db, () => null)).toBe(0);
 		expect(await main(["note", n.slug], io, db, () => null)).not.toBe(0);
+		expect(await main(["note", "--hub", "--text", "For the hub."], io, db, () => null)).toBe(0);
+		expect(await main(["note", n.slug, "--hub", "--text", "x"], io, db, () => null)).not.toBe(0);
 		expect(out.join("\n")).toMatch(/2 pending/);
 		const g2 = new GraphStore(db);
 		expect(g2.pendingNodeNotes(n.id).map((x) => [x.sender, x.text])).toEqual([
 			["user", "Results are in ~/study/README.md."],
 			["antigravity", "Also this."],
 		]);
+		const hubNotes = takeNotes(g2, null)!;
+		expect(hubNotes.text).toMatch(/Notes left for the hub \(1\)[\s\S]*For the hub\./);
+		hubNotes.commit();
+		expect(g2.pendingNodeNotes(null)).toEqual([]);
+		expect(g2.pendingNodeNotes(n.id)).toHaveLength(2);
 		g2.close();
 	});
 });

@@ -260,6 +260,11 @@ export default function piOne(pi: ExtensionAPI): void {
 				jobs: st.hub.claude.describeActive(),
 				untracked: st.hub.lifecycle.untracked(),
 			});
+			const notes = takeNotes(st.hub.graph, null);
+			if (notes) {
+				notes.commit();
+				return { message: { customType: "pi-one-note", content: notes.text, display: true } };
+			}
 		} else if (st.mode === "node" && st.self && st.hub) {
 			const kind = st.hub.kinds.get(st.self.kind);
 			event.systemPromptOptions.sections ??= {};

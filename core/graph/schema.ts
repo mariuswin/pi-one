@@ -212,4 +212,19 @@ export const migrations: string[] = [
 	);
 	CREATE INDEX node_note_pending ON node_note(node_id, delivered_at);
 	`,
+	// 10: notes for the hub session itself: node_id NULL.
+	`
+	CREATE TABLE node_note_v10 (
+		id           TEXT PRIMARY KEY,
+		node_id      TEXT REFERENCES node(id),
+		sender       TEXT NOT NULL,
+		text         TEXT NOT NULL,
+		created_at   TEXT NOT NULL,
+		delivered_at TEXT
+	);
+	INSERT INTO node_note_v10 SELECT id, node_id, sender, text, created_at, delivered_at FROM node_note;
+	DROP TABLE node_note;
+	ALTER TABLE node_note_v10 RENAME TO node_note;
+	CREATE INDEX node_note_pending ON node_note(node_id, delivered_at);
+	`,
 ];

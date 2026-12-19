@@ -77,9 +77,9 @@ const USAGE = `pi-one-admin — graph repairs (recorded, undoable)
   sessions [--json] [--all]             the sessions you can jump into: each node's own pi session
                                         and its Claude Code sessions, newest first (M-m J in Emacs);
                                         --all includes archived nodes and merged sessions
-  note <slug> (--text T | --file F) [--from NAME]
-                                        leave a note for a node: it becomes part of the node's session
-                                        at its next turn (a session you open, or a hub turn)
+  note (<slug> | --hub) (--text T | --file F) [--from NAME]
+                                        leave a note for a node (or the hub session): it becomes part of
+                                        that session at its next turn (a session you open, or a hub turn)
   task-add <slug> --title T --goal G --done D [--done D …] [--context C] [--parent ID]
            [--blocked-by ID …] [--due YYYY-MM-DD]
                                         add a task in the pi-one task standard (docs/architecture.md#tasks)
@@ -321,19 +321,22 @@ export async function main(
 				return 0;
 			}
 			case "note": {
-				const [slug] = want(f.positional, 1, "note <slug> (--text T | --file F) [--from NAME]");
-				const node = g.getBySlug(slug!);
-				if (!node) throw new RepairError(`No node with slug "${slug}".`);
+				const toHub = f.has("hub");
+				if (toHub && f.positional.length) throw new UsageError("Give a slug or --hub, not both.");
+				const [slug] = toHub ? [] : want(f.positional, 1, "note (<slug> | --hub) (--text T | --file F) [--from NAME]");
+				const node = toHub ? undefined : g.getBySlug(slug!);
+				if (!toHub && !node) throw new RepairError(`No node with slug "${slug}".`);
 				const file = f.one("file");
 				const text = file ? readFileSync(file, "utf8") : (f.one("text") ?? "");
 				if (!text.trim()) throw new UsageError("Give --text or --file.");
 				let n: NodeNoteRow;
 				try {
-					n = await retryBusy(() => addNote(g, node.id, f.one("from") ?? "user", text));
+					n = await retryBusy(() => addNote(g, node?.id ?? null, f.one("from") ?? "user", text));
 				} catch (e) {
 					throw new RepairError((e as Error).message);
 				}
-				io.out(`Note ${n.id} for ${node.slug} is waiting (${g.pendingNodeNotes(node.id).length} pending); it is delivered at the node's next turn.`);
+				const pending = g.pendingNodeNotes(node?.id ?? null).length;
+				io.out(node ? `Note ${n.id} for ${node.slug} is waiting (${pending} pending); it is delivered at the node's next turn.` : `Note ${n.id} for the hub is waiting (${pending} pending); it is delivered when you next talk to the hub.`);
 				return 0;
 			}
 			case "task-add": {

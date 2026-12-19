@@ -40,7 +40,8 @@ export type RepairAction = "reparent" | "privacy" | "move_cwd" | "reassign" | "s
 /** A note for a node: delivered into its session at its next turn (core/notes.ts). */
 export interface NodeNoteRow {
 	id: string;
-	node_id: string;
+	/** null: a note for the hub session itself. */
+	node_id: string | null;
 	/** Who wrote it: "hub", "user", or a node slug. */
 	sender: string;
 	text: string;
