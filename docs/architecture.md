@@ -91,6 +91,17 @@ The hub is one way into a node; the other is to open the node's own session your
 - Claude Code sessions have no lock: if you continue one by hand while a delegated job runs on the
   same session, both write it. The job list shows what runs.
 
+
+### Notes for a node
+
+Knowledge from elsewhere reaches a node through notes: the hub leaves one with `node_note`, you
+with `pi-one-admin note <slug> --file F` (or `--text T`, `--from NAME`). A note waits in
+`graph.sqlite` (`node_note`) until the node's session runs its next turn, whichever way it runs:
+opened directly (node mode adds it as a message before the turn) or by the hub (it goes in front
+of the hub's message). Then it is part of the session's history and marked delivered, so it is
+sent once. A note points to files and says what they mean for the node (at most 20,000
+characters); it is not a copy of them.
+
 ## Graph repairs (pi-one-admin)
 
 Deliberate changes the automatic management does not make. The hub runs them in its shell (its

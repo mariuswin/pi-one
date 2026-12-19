@@ -15,7 +15,8 @@ import { openConversations } from "../core/lifecycle/conversations.ts";
 import type { NewTask, Task, TaskOrigin } from "../core/tasks/types.ts";
 import { pathToFileURL } from "node:url";
 import { GraphStore } from "../core/graph/store.ts";
-import type { LifecycleEventRow, NodeRow } from "../core/graph/types.ts";
+import type { LifecycleEventRow, NodeNoteRow, NodeRow } from "../core/graph/types.ts";
+import { addNote } from "../core/notes.ts";
 import type { ModelClass } from "../core/graph/types.ts";
 import {
 	checkRename,
@@ -76,6 +77,9 @@ const USAGE = `pi-one-admin — graph repairs (recorded, undoable)
   sessions [--json] [--all]             the sessions you can jump into: each node's own pi session
                                         and its Claude Code sessions, newest first (M-m J in Emacs);
                                         --all includes archived nodes and merged sessions
+  note <slug> (--text T | --file F) [--from NAME]
+                                        leave a note for a node: it becomes part of the node's session
+                                        at its next turn (a session you open, or a hub turn)
   task-add <slug> --title T --goal G --done D [--done D …] [--context C] [--parent ID]
            [--blocked-by ID …] [--due YYYY-MM-DD]
                                         add a task in the pi-one task standard (docs/architecture.md#tasks)
@@ -107,7 +111,7 @@ export async function retryBusy<T>(fn: () => T, attempts = 8): Promise<T> {
 }
 
 /** Flags that take a value (repeatable ones collect all values). */
-const VALUED = new Set(["session", "match", "other", "kind", "model-class", "title", "goal", "done", "context", "parent", "blocked-by", "due"]);
+const VALUED = new Set(["session", "match", "other", "kind", "model-class", "title", "goal", "done", "context", "parent", "blocked-by", "due", "text", "file", "from"]);
 
 function flags(args: string[]) {
 	const positional: string[] = [];
@@ -314,6 +318,22 @@ export async function main(
 				const list = jumpSessions(g, { all: f.has("all") });
 				if (f.has("json")) io.out(JSON.stringify(list, null, 2));
 				else for (const j of list) io.out(`${j.node.padEnd(24)} ${j.tool.padEnd(6)} ${j.id.slice(0, 8)}  ${(j.updated ?? "").slice(0, 16).replace("T", " ")}${j.open ? `  (open: ${j.open})` : ""}  ${j.cwd}`);
+				return 0;
+			}
+			case "note": {
+				const [slug] = want(f.positional, 1, "note <slug> (--text T | --file F) [--from NAME]");
+				const node = g.getBySlug(slug!);
+				if (!node) throw new RepairError(`No node with slug "${slug}".`);
+				const file = f.one("file");
+				const text = file ? readFileSync(file, "utf8") : (f.one("text") ?? "");
+				if (!text.trim()) throw new UsageError("Give --text or --file.");
+				let n: NodeNoteRow;
+				try {
+					n = await retryBusy(() => addNote(g, node.id, f.one("from") ?? "user", text));
+				} catch (e) {
+					throw new RepairError((e as Error).message);
+				}
+				io.out(`Note ${n.id} for ${node.slug} is waiting (${g.pendingNodeNotes(node.id).length} pending); it is delivered at the node's next turn.`);
 				return 0;
 			}
 			case "task-add": {

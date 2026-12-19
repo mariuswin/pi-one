@@ -32,6 +32,7 @@ import { loadPolicy } from "../core/policy/access.ts";
 import { selectNodeTools } from "../core/policy/node-tools.ts";
 import { resolveModelClass, type ResolvableClass } from "../core/runtime/models.ts";
 import { attachTaskEvents, registerTaskCommands } from "./tasks.ts";
+import { takeNotes } from "../core/notes.ts";
 
 const STATUS_WIDGET = "pi-one";
 const STREAM_WIDGET = "pi-one-stream";
@@ -263,6 +264,12 @@ export default function piOne(pi: ExtensionAPI): void {
 			const kind = st.hub.kinds.get(st.self.kind);
 			event.systemPromptOptions.sections ??= {};
 			event.systemPromptOptions.sections["hub-node"] = [kind?.systemPrompt, st.hub.nodeContext(st.self)].filter(Boolean).join("\n\n");
+			// Notes left for this node: a message in the session, so later turns keep them.
+			const notes = takeNotes(st.hub.graph, st.self.id);
+			if (notes) {
+				notes.commit();
+				return { message: { customType: "pi-one-note", content: notes.text, display: true } };
+			}
 		}
 	});
 

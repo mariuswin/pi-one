@@ -16,6 +16,7 @@ import type {
 	ModelClass,
 	NewItem,
 	NewNode,
+	NodeNoteRow,
 	NodeRow,
 	NodeStatus,
 	NodeUpdate,
@@ -459,6 +460,22 @@ export class GraphStore {
 	setSessionSourcesFolded(paths: string[], at: string | null): void {
 		const st = this.db.prepare("UPDATE session_source SET folded_at = ? WHERE path = ?");
 		for (const p of paths) st.run(at, p);
+	}
+
+	addNodeNote(nodeId: string, sender: string, text: string): NodeNoteRow {
+		const row: NodeNoteRow = { id: newId("m"), node_id: nodeId, sender, text, created_at: new Date().toISOString(), delivered_at: null };
+		this.db.prepare("INSERT INTO node_note (id, node_id, sender, text, created_at, delivered_at) VALUES (?, ?, ?, ?, ?, NULL)").run(row.id, row.node_id, row.sender, row.text, row.created_at);
+		return row;
+	}
+
+	/** Notes not delivered yet, oldest first. */
+	pendingNodeNotes(nodeId: string): NodeNoteRow[] {
+		return this.db.prepare("SELECT * FROM node_note WHERE node_id = ? AND delivered_at IS NULL ORDER BY created_at, id").all(nodeId) as unknown as NodeNoteRow[];
+	}
+
+	markNodeNotesDelivered(ids: string[], at = new Date().toISOString()): void {
+		const st = this.db.prepare("UPDATE node_note SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL");
+		for (const id of ids) st.run(at, id);
 	}
 
 	/** New activity in a known session file (found by the discovery pass). */

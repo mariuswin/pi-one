@@ -37,6 +37,17 @@ export type LifecycleAction = "dormant" | "archive" | "restore" | "merge" | "spl
 /** Deliberate repairs through bin/pi-one-admin.ts (never automatic). */
 export type RepairAction = "reparent" | "privacy" | "move_cwd" | "reassign" | "stale" | "rename";
 
+/** A note for a node: delivered into its session at its next turn (core/notes.ts). */
+export interface NodeNoteRow {
+	id: string;
+	node_id: string;
+	/** Who wrote it: "hub", "user", or a node slug. */
+	sender: string;
+	text: string;
+	created_at: string;
+	delivered_at: string | null;
+}
+
 export interface LifecycleEventRow {
 	id: string;
 	at: string;

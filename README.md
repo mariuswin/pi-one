@@ -38,6 +38,9 @@ context and tools; the hub keeps a one-line summary of each of them.
   several sessions (its pi session and the Claude Code sessions in its folder) are merged into
   one pi session with a briefing once they have all been quiet for 12 hours (or now, with
   `/merge-sessions <slug>`).
+- **Passes knowledge on.** The hub (or you, with `pi-one-admin note`) leaves a note for a
+  node, e.g. where a study's results are and what they mean for that project; the node's session
+  gets it at its next turn, whenever you open it.
 - **Notices sessions you start elsewhere.** A pi or Claude Code session opened outside the hub
   is attached to its folder's node; a new git repository gets a node of its own; anything else is
   listed for the hub until you `/onboard` it.

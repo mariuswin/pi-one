@@ -200,4 +200,16 @@ export const migrations: string[] = [
 	`
 	ALTER TABLE session_source ADD COLUMN folded_at TEXT;
 	`,
+	// 9: notes for a node (from the hub or the user), delivered into its session at its next turn.
+	`
+	CREATE TABLE node_note (
+		id           TEXT PRIMARY KEY,
+		node_id      TEXT NOT NULL REFERENCES node(id),
+		sender       TEXT NOT NULL,
+		text         TEXT NOT NULL,
+		created_at   TEXT NOT NULL,
+		delivered_at TEXT
+	);
+	CREATE INDEX node_note_pending ON node_note(node_id, delivered_at);
+	`,
 ];

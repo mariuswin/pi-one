@@ -20,6 +20,7 @@ import { canRead, nodeAccess, within } from "../policy/access.ts";
 import { selectNodeTools } from "../policy/node-tools.ts";
 import { nodeBuiltinTools } from "../policy/tools.ts";
 import { type ResolvableClass, resolveModelClassFresh } from "./models.ts";
+import { takeNotes } from "../notes.ts";
 
 /** Size and mtime of a session file ("" when there is none yet). */
 function fileStamp(path: string | undefined): string {
@@ -288,8 +289,11 @@ export class NodeRuntime {
 			const previousTools = session.getActiveToolNames();
 			// A turn's tool list narrows the node's tools; it never adds one the node may not have (e.g. web in a private node).
 			if (opts.tools) session.setActiveToolsByName(entry.allowed.filter((n) => matchesPattern(n, opts.tools!)));
+			// Notes left for the node go in front of the message; delivered once the turn ran.
+			const notes = takeNotes(this.opts.graph, nodeId);
 			try {
-				await session.prompt(text, { source: "extension" });
+				await session.prompt(notes ? `${notes.text}\n\n---\n\n${text}` : text, { source: "extension" });
+				notes?.commit();
 			} catch (e) {
 				error = (e as Error).message;
 			} finally {

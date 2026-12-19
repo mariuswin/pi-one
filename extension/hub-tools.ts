@@ -4,6 +4,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { addNote } from "../core/notes.ts";
 import { ok, ToolRuleError } from "../core/tools.ts";
 import { leaveFocus, runNodeTurn, updateStatus } from "./index.ts";
 import type { HubState } from "./state.ts";
@@ -55,6 +56,31 @@ export function registerHubTools(pi: ExtensionAPI, st: HubState): void {
 			if (!r) throw new Error(`${node.slug} did not answer (see the notification).`);
 			const flags = [r.aborted ? "aborted" : "", r.error ? `error: ${r.error}` : "", r.toolCalls ? `${r.toolCalls} tool calls` : ""].filter(Boolean).join(", ");
 			return ok(`[${node.slug}${flags ? ` · ${flags}` : ""}]\n${r.text || "(no text reply)"}`);
+		},
+	});
+
+	pi.registerTool({
+		name: "node_note",
+		label: "Leave a note",
+		description:
+			"Leave a note for a node without running it: the note waits until the node's session runs its next turn " +
+			"(the user opening it, or a node_send) and then becomes part of that session. Use it to pass on knowledge " +
+			"one node needs from elsewhere (a study, a decision, results in another folder): say what it is, where the " +
+			"files are, the key results, and what it means for this node. Point to files rather than pasting them. " +
+			"Never put content from a private node into a note for a node that is not private.",
+		promptSnippet: "Leave knowledge for a node; it is delivered at the node's next turn",
+		parameters: Type.Object({
+			slug: Type.String({ description: "Node slug" }),
+			text: Type.String({ description: "The note, self-contained" }),
+		}),
+		async execute(_id, params) {
+			const hub = st.hub;
+			if (!hub) throw new ToolRuleError("hub-only", "Only the hub can leave notes for nodes.");
+			const p = params as { slug: string; text: string };
+			const node = hub.graph.assertFocusable(hub.graph.requireSlug(p.slug).id);
+			const n = addNote(hub.graph, node.id, "hub", p.text);
+			const pending = hub.graph.pendingNodeNotes(node.id).length;
+			return ok(`Note ${n.id} for ${node.slug} is waiting (${pending} pending); it is delivered at the node's next turn.`);
 		},
 	});
 }
