@@ -10,7 +10,7 @@
  * - discovery (Lifecycle.discover) reads only session files written since the last pass and
  *   attaches them to their nodes, so the hub knows about work done outside it.
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { GraphStore } from "../graph/store.ts";
@@ -39,6 +39,42 @@ export function mtimeIso(path: string): string | undefined {
 	}
 }
 
+/**
+ * The working directory of a Claude Code transcript's latest entry. Claude Code keeps its
+ * transcripts in a folder named after the directory it was started in, which for a background
+ * session in `.claude/worktrees/<name>` is the worktree, not the node's folder (the source row's
+ * cwd is the node folder it was first seen in). M-m J must start agent-shell in the transcript's
+ * directory or Claude Code says no session matches.
+ */
+export function claudeTranscriptCwd(path: string): string | undefined {
+	try {
+		const size = statSync(path).size;
+		const bytes = Math.min(size, 64 * 1024);
+		const fd = openSync(path, "r");
+		let text: string;
+		try {
+			const buf = Buffer.alloc(bytes);
+			readSync(fd, buf, 0, bytes, size - bytes);
+			text = buf.toString("utf8");
+		} finally {
+			closeSync(fd);
+		}
+		// The read starts mid-file: drop the cut-off first line so a half-read "cwd" cannot match.
+		const nl = text.indexOf("\n");
+		if (nl >= 0) text = text.slice(nl + 1);
+		const matches = [...text.matchAll(/"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"/g)];
+		const last = matches.at(-1)?.[1];
+		if (!last) return undefined;
+		try {
+			return JSON.parse(`"${last}"`) as string;
+		} catch {
+			return last;
+		}
+	} catch {
+		return undefined;
+	}
+}
+
 /** id and cwd from the first line of a pi session file. */
 export function piSessionHeader(path: string): { id?: string; cwd?: string } {
 	try {
@@ -61,7 +97,8 @@ export function openConversations(graph: GraphStore, node: NodeRow, opts: { incl
 		if (s.tool !== "claude" || !s.session_id || !existsSync(s.path)) continue;
 		const updated = mtimeIso(s.path) ?? s.updated_at ?? undefined;
 		if (!opts.includeFolded && s.folded_at && (updated ?? "") <= s.folded_at) continue;
-		out.push({ tool: "claude", id: s.session_id, path: s.path, cwd: s.cwd, title: s.title ?? undefined, updated, live: false });
+		const cwd = claudeTranscriptCwd(s.path) ?? s.cwd;
+		out.push({ tool: "claude", id: s.session_id, path: s.path, cwd, title: s.title ?? undefined, updated, live: false });
 	}
 	return out.sort((a, b) => (b.updated ?? "").localeCompare(a.updated ?? ""));
 }

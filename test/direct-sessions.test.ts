@@ -46,20 +46,33 @@ describe("a node's own session, opened directly", () => {
 		const cc = join(l.work, "cc.jsonl");
 		writeFileSync(cc, "{}\n");
 		hub.graph.addSessionSource({ path: cc, tool: "claude", session_id: "c0ffee00-1111", node_id: n.id, cwd: repo, title: "CC", first_prompt: null, started_at: null, updated_at: null, messages: 2, adopted: 1 });
+		// A background Claude session: the source was first seen in the node folder, but its
+		// transcript entries carry the worktree it actually runs in.
+		const worktree = join(repo, ".claude", "worktrees", "feature");
+		const ccWorktree = join(l.work, "cc-worktree.jsonl");
+		writeFileSync(
+			ccWorktree,
+			[
+				JSON.stringify({ type: "user", cwd: repo, sessionId: "c0ffee00-2222", message: { role: "user", content: "start" } }),
+				JSON.stringify({ type: "user", cwd: worktree, sessionId: "c0ffee00-2222", message: { role: "user", content: "continue" } }),
+			].join("\n") + "\n",
+		);
+		hub.graph.addSessionSource({ path: ccWorktree, tool: "claude", session_id: "c0ffee00-2222", node_id: n.id, cwd: repo, title: "CC worktree", first_prompt: null, started_at: null, updated_at: null, messages: 2, adopted: 1 });
 		hub.graph.addSessionSource({ path: join(l.work, "gone.jsonl"), tool: "claude", session_id: null, node_id: n.id, cwd: repo, title: "no id", first_prompt: null, started_at: null, updated_at: null, messages: 1, adopted: 0 });
 		const release = holdLock(nodeLockName(n.id));
 		try {
 			const list = jumpSessions(hub.graph);
 			expect(list.map((s) => [s.node, s.tool])).toEqual(expect.arrayContaining([["repo", "pi"], ["repo", "claude"]]));
-			expect(list).toHaveLength(2);
+			expect(list).toHaveLength(3);
 			const pi = list.find((s) => s.tool === "pi")!;
 			expect(pi.cwd).toBe(repo);
 			expect(pi.open).toMatch(/^direct pid \d+/);
-			expect(list.find((s) => s.tool === "claude")).toMatchObject({ id: "c0ffee00-1111", cwd: repo });
+			expect(list.find((s) => s.id === "c0ffee00-1111")).toMatchObject({ tool: "claude", cwd: repo });
+			expect(list.find((s) => s.id === "c0ffee00-2222")).toMatchObject({ tool: "claude", cwd: worktree });
 			// Archived nodes only with --all.
 			hub.graph.updateNode(n.id, { status: "archived" });
 			expect(jumpSessions(hub.graph)).toEqual([]);
-			expect(jumpSessions(hub.graph, { all: true })).toHaveLength(2);
+			expect(jumpSessions(hub.graph, { all: true })).toHaveLength(3);
 		} finally {
 			await release();
 		}
