@@ -13,6 +13,11 @@ pi-one is a [pi](https://github.com/earendil-works/pi) package. Below the hub li
 ordinary sessions, the **nodes**: one per repository, project or area. Each node keeps its own
 context and tools; the hub keeps a one-line summary of each of them.
 
+<p align="center">
+  <img src="docs/img/hub.png" alt="The hub in a terminal: a tree of six nodes with a one-line summary each, the question what to do first, and an answer that draws on several projects" width="860"><br>
+  <sub>The hub in pi's terminal UI: <code>/graph</code> shows the nodes, and questions can span all of them. Demo projects, and a scripted answer.</sub>
+</p>
+
 ## What it does
 
 - **Takes over your existing sessions.** On the first start it reads all pi and Claude Code
